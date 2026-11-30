@@ -15,8 +15,7 @@ import kotlin.concurrent.thread
 /**
  * Wi-Fi link to the Pico 2 W bridge. Every keystroke is delivered exactly once, in order.
  *
- *  - Bytes go in numbered frames: [seq 1..255] [length] [data...]
- *  - The Pico writes the data to its UART, then replies with the same seq byte.
+ *  - Bytes go in numbered frames: seq (1 to 255), then length, then the data. *  - The Pico writes the data to its UART, then replies with the same seq byte.
  *  - One frame is in flight at a time. No reply within 2 s, or a dropped connection,
  *    means reconnect and re-send the same frame with the same seq.
  *  - The Pico remembers the last seq it wrote, so a re-sent frame is never typed twice.
