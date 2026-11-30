@@ -9,6 +9,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -308,8 +311,25 @@ class KeyboardView(context: Context) : View(context) {
         tick()
     }
 
+    // Drive the vibration motor directly, so the tap is felt whatever Android's
+    // own touch-feedback setting is.
+    @Suppress("DEPRECATION")
+    private val vibrator: Vibrator? by lazy {
+        if (Build.VERSION.SDK_INT >= 31) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
     private fun tick() {
-        if (haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        if (!haptics) return
+        val v = vibrator
+        if (v != null && v.hasVibrator()) {
+            v.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
     }
 
     private fun hitTest(x: Float, y: Float): KeyDef? {
