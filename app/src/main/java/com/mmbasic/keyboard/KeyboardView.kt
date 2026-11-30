@@ -52,6 +52,11 @@ class Look(
     val shadow: Boolean,
     val capsDot: Int?,
     val enabled: Boolean,
+    val shiftIcon: Boolean = false,      // draw the Shift arrow instead of a label
+    val iconFilled: Boolean = false,     // solid symbol while Shift is held / Backspace is pressed
+    val bkspIcon: Boolean = false,       // draw the Backspace symbol instead of a label
+    val tabIcon: Int = 0,                // 1 = Tab (Tab ->|), 2 = Shift-Tab (|<- shift Tab)
+    val arrowDeg: Int = -1,              // cursor arrow: 0 right, 90 down, 180 left, 270 up (-1 none)
 )
 
 class Theme(
@@ -89,9 +94,13 @@ object Layout {
     private const val TOP_ROW_H = 33f
     const val MOD_SCALE = 0.8f
     // Rounded panel behind the keys, and the gear button just above its top-left corner
-    val panelRect = RectF(37f, 27f, 807f, 377f)
+    // (deeper at the top, to hold the connection dot in its top-right corner)
+    val panelRect = RectF(37f, 17f, 807f, 377f)
     const val PANEL_RADIUS = 18f
-    val gearRect = RectF(37f, 2f, 79f, 24f)
+    // Gear button on the Cursor screen: centred under the Tab keys, above the bottom row
+    val gearRect = RectF(394f, 272f, 450f, 316f)
+    // Border around the panel, in dp: the same on all four sides where the screen allows
+    const val BORDER_DP = 24f
 
     private const val Y_TOP = 36f
     private const val Y_NUM = 83f
@@ -180,21 +189,31 @@ object Layout {
         // Cursor screen: Home/End/PgUp/PgDn diamond, Tab pair, arrow diamond
         fun pk(id: String, code: Int, label: String, x: Float, y: Float, w: Float = 72f, h: Float = 72f) =
             KeyDef(id, Kind.Panel(code, label), RectF(x, y, x + w, y + h))
-        val py = 80f
-        val lx = 47f
-        val rx = 553f
+        // Two diamonds of four keys, a little larger than a letter key (about 60 x 52).
+        // Their centres are where they always were; the Up/Down gap lines up with the
+        // gap between Tab and Shift-Tab (y = 159).
+        val kw = 64f          // key width
+        val kh = 56f          // key height
+        val g = 10f           // gap to the side keys
+        val gv = 22f          // gap between Up and Down (and Pg Up / Pg Dn): same as Tab / Shift-Tab
+        val cy = 159f
+        fun diamond(cx: Float, ids: List<Triple<String, Int, String>>): List<KeyDef> {
+            val (l, u, d) = Triple(ids[0], ids[1], ids[2]); val r = ids[3]
+            return listOf(
+                pk(l.first, l.second, l.third, cx - kw / 2 - g - kw, cy - kh / 2, kw, kh),
+                pk(u.first, u.second, u.third, cx - kw / 2, cy - gv / 2 - kh, kw, kh),
+                pk(d.first, d.second, d.third, cx - kw / 2, cy + gv / 2, kw, kh),
+                pk(r.first, r.second, r.third, cx + kw / 2 + g, cy - kh / 2, kw, kh),
+            )
+        }
+        keys += diamond(169f, listOf(Triple("home", 134, "Home"), Triple("pgup", 136, "Pg Up"),
+            Triple("pgdn", 137, "Pg Dn"), Triple("end", 135, "End")))
         keys += listOf(
-            pk("home", 134, "Home", lx, py + 43),
-            pk("pgup", 136, "Pg Up", lx + 86, py),
-            pk("pgdn", 137, "Pg Dn", lx + 86, py + 86),
-            pk("end", 135, "End", lx + 172, py + 43),
             pk("tab", 9, "Tab ⇥", 362f, 94f, 120f, 54f),
             pk("stab", 159, "⇤ ⇧ Tab", 362f, 170f, 120f, 54f),
-            pk("left", 130, "←", rx, py + 43),
-            pk("up", 128, "↑", rx + 86, py),
-            pk("down", 129, "↓", rx + 86, py + 86),
-            pk("right", 131, "→", rx + 172, py + 43),
         )
+        keys += diamond(675f, listOf(Triple("left", 130, "←"), Triple("up", 128, "↑"),
+            Triple("down", 129, "↓"), Triple("right", 131, "→")))
         return keys
     }
 }
@@ -258,16 +277,65 @@ class KeyboardView(context: Context) : View(context) {
     private var ox = 0f
     private var oy = 0f
 
+    // The panel's left and right edges in design units. On a phone they stretch a little
+    // past the keys, so the border is the same width on all four sides.
+    private var panelLeft = Layout.panelRect.left
+    private var panelRight = Layout.panelRect.right
+    private var borderU = 10f      // the border's width in design units
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        scale = min(w / Layout.W, h / Layout.H)
-        ox = (w - Layout.W * scale) / 2f
-        oy = (h - Layout.H * scale) / 2f
+        val m = Layout.BORDER_DP * resources.displayMetrics.density
+        val p = Layout.panelRect
+        val byHeight = (h - 2 * m) / p.height()
+        val byWidth = (w - 2 * m) / p.width()
+        if (byHeight <= byWidth) {
+            // Phone: the height decides the size. Even border all round; the panel
+            // widens to meet it and the keys stay centred inside.
+            scale = byHeight
+            ox = (w - Layout.W * scale) / 2f
+            oy = m - p.top * scale
+            panelLeft = (m - ox) / scale
+            panelRight = (w - m - ox) / scale
+        } else {
+            // Tablet: the width decides. Same border at the sides; bands above and below.
+            scale = byWidth
+            ox = m - p.left * scale
+            oy = h / 2f - p.centerY() * scale
+            panelLeft = p.left
+            panelRight = p.right
+        }
+        borderU = m / scale
+        widenEdgeKeys((panelRight - panelLeft) - Layout.panelRect.width())
         // Ask Android not to treat swipes near the side edges as "back" (Android 10+)
         if (Build.VERSION.SDK_INT >= 29) {
             val edge = (48 * resources.displayMetrics.density).roundToInt()
             val top = (h * 0.2f).roundToInt()
             systemGestureExclusionRects = listOf(Rect(0, top, edge, h), Rect(w - edge, top, w, h))
         }
+    }
+
+    /**
+     * Spare width (a phone wider than the design) goes to the keys at the ends of the
+     * rows, half to each end, so letters, numbers, Space, Ctrl, Cursor and the right
+     * Shift keep their size and stay centred. On the Cursor screen the two diamonds
+     * move outward by the same amount. On a tablet there is no spare width.
+     */
+    private var cells: Map<String, RectF> = emptyMap()
+
+    private fun widenEdgeKeys(spare: Float) {
+        val h = (spare / 2f).coerceAtLeast(0f)
+        val out = HashMap<String, RectF>()
+        if (h > 0f) for (key in Layout.allKeys) {
+            val c = key.cell
+            out[key.id] = when (key.id) {
+                "esc", "caps", "shiftL", "symL" -> RectF(c.left - h, c.top, c.right, c.bottom)
+                "del", "bksp", "enterTop", "enterBottom", "symR" -> RectF(c.left, c.top, c.right + h, c.bottom)
+                "home", "pgup", "pgdn", "end" -> RectF(c.left - h, c.top, c.right - h, c.bottom)
+                "left", "up", "down", "right" -> RectF(c.left + h, c.top, c.right + h, c.bottom)
+                else -> continue
+            }
+        }
+        cells = out
     }
 
     // ---------------- Touch ----------------
@@ -287,8 +355,8 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     private fun touchDown(pointer: Int, x: Float, y: Float) {
-        // The gear (and the space around it above the panel) opens the settings
-        if (layer == Layer.NORMAL && y < Layout.panelRect.top && x < Layout.gearRect.right + 40f) {
+        // The gear on the Cursor screen opens the settings
+        if (layer == Layer.CURSOR && Layout.gearRect.contains(x, y)) {
             stopRepeat()
             onOpenSettings?.invoke()
             return
@@ -342,6 +410,8 @@ class KeyboardView(context: Context) : View(context) {
                 val code = codeFor(key)
                 if (code == null) { stopRepeat(); return }
                 sendCode(key, code)
+                // buzz for each repeat too, kept short enough to leave a gap before the next
+                tick(maxMs = 1000L / repeatRate.coerceIn(1, 100) * 6 / 10)
                 invalidate()
             }
             postDelayed(this, (1000L / repeatRate.coerceIn(1, 100)).coerceAtLeast(10L))
@@ -383,7 +453,7 @@ class KeyboardView(context: Context) : View(context) {
         }
     }
 
-    private fun tick() {
+    private fun tick(maxMs: Long = 60L) {
         if (!haptics) return
         val v = vibrator
         if (v != null && v.hasVibrator()) {
@@ -393,9 +463,9 @@ class KeyboardView(context: Context) : View(context) {
             // control, it sets the length of the buzz instead.
             val pct = hapticStrength.coerceIn(10, 100)
             val effect = if (v.hasAmplitudeControl()) {
-                VibrationEffect.createOneShot(60, (255 * pct / 100).coerceIn(1, 255))
+                VibrationEffect.createOneShot(minOf(60L, maxMs).coerceAtLeast(8L), (255 * pct / 100).coerceIn(1, 255))
             } else {
-                VibrationEffect.createOneShot((15 + 55 * pct / 100).toLong(), VibrationEffect.DEFAULT_AMPLITUDE)
+                VibrationEffect.createOneShot(minOf((15 + 55 * pct / 100).toLong(), maxMs).coerceAtLeast(8L), VibrationEffect.DEFAULT_AMPLITUDE)
             }
             if (Build.VERSION.SDK_INT >= 33) {
                 v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
@@ -474,6 +544,7 @@ class KeyboardView(context: Context) : View(context) {
     private fun r(tl: Float, tr: Float, br: Float, bl: Float) = floatArrayOf(tl, tr, br, bl)
 
     private fun look(key: KeyDef): Look? {
+        val cell = cells[key.id] ?: key.cell      // widened to fit the screen, see onSizeChanged
         val t = theme
         val l = layer
         val cursorScreen = l == Layer.CURSOR
@@ -483,15 +554,18 @@ class KeyboardView(context: Context) : View(context) {
             if (!cursorScreen) return null
             val isArrow = kind.label in listOf("←", "↑", "↓", "→")
             val size = if (isArrow) 26f else if (key.id.contains("tab")) 17f else 15f
-            return Look(key.cell, kind.label, size, !isArrow,
+            val tab = when (key.id) { "tab" -> 1; "stab" -> 2; else -> 0 }
+            // The four arrows are drawn as one shape, rotated, so they are identical in size
+            val deg = when (key.id) { "right" -> 0; "down" -> 90; "left" -> 180; "up" -> 270; else -> -1 }
+            return Look(cell, if (tab != 0 || deg >= 0) "" else kind.label, size, !isArrow,
                 if (pressed.contains(key.id)) t.pressed else t.key, t.keyText, 1f,
-                r(12f, 12f, 12f, 12f), true, null, true)
+                r(12f, 12f, 12f, 12f), true, null, true, tabIcon = tab, arrowDeg = deg)
         }
         if (cursorScreen) {
             if (kind !is Kind.ModKey || kind.mod != Mod.CURSOR || kind.side != holds[Mod.CURSOR]?.side) return null
         }
 
-        var frame = key.cell
+        var frame = cell
         var bg = t.key
         var fg = t.keyText
         var label = ""
@@ -499,15 +573,18 @@ class KeyboardView(context: Context) : View(context) {
         var dim = false
         var enabled = true
         var dot: Int? = null
+        var shiftIcon = false
+        var iconFilled = false
+        var bkspIcon = false
         var radii = r(9f, 9f, 9f, 9f)
         var shadow = true
         val isEnter = kind is Kind.Enter
         val down = if (isEnter) pressed.contains("enterTop") || pressed.contains("enterBottom") else pressed.contains(key.id)
 
         fun shrinkToModHeight() {
-            val h = (key.cell.height() * (if (cursorScreen) 0.65f else Layout.MOD_SCALE)).roundToInt().toFloat()
-            val cy = key.cell.centerY()
-            frame = RectF(key.cell.left, cy - h / 2, key.cell.right, cy + h / 2)
+            val h = (cell.height() * (if (cursorScreen) 0.65f else Layout.MOD_SCALE)).roundToInt().toFloat()
+            val cy = cell.centerY()
+            frame = RectF(cell.left, cy - h / 2, cell.right, cy + h / 2)
         }
 
         when (kind) {
@@ -531,7 +608,7 @@ class KeyboardView(context: Context) : View(context) {
             is Kind.Code -> {
                 bg = if (kind.code == 32) t.key else t.fn
                 size = 14f; label = kind.label
-                if (kind.code == 8) shrinkToModHeight()
+                if (kind.code == 8) { shrinkToModHeight(); label = ""; bkspIcon = true; iconFilled = down }
                 if (l == Layer.CTRL) { dim = true; enabled = false }
             }
             is Kind.Enter -> {
@@ -542,25 +619,27 @@ class KeyboardView(context: Context) : View(context) {
                 // key was dimmed on the Ctrl screen and made it a darker blue.
                 if (!kind.top) return null
                 label = "Enter"
-                frame = RectF(key.cell.left, key.cell.top, key.cell.right, key.cell.top + Layout.ROW_H * 2 + Layout.GAP)
+                frame = RectF(cell.left, cell.top, cell.right, cell.top + Layout.ROW_H * 2 + Layout.GAP)
                 if (l == Layer.CTRL) { dim = true; enabled = false }
             }
             is Kind.Caps -> {
                 bg = t.mod; fg = t.modText; size = 14f; label = "Caps"
-                dot = if (caps) t.ok else t.dotOff
+                // Caps Lock light: a brighter green than the connection dot
+                dot = if (caps) (if (t === Theme.DARK) 0xFF56D364.toInt() else 0xFF2EA043.toInt()) else t.dotOff
                 shrinkToModHeight()
                 if (l != Layer.NORMAL) { dim = true; enabled = false }      // inactive while a modifier is held
             }
             is Kind.ModKey -> {
                 bg = t.mod; fg = t.modText; size = 14f
                 label = when (kind.mod) {
-                    Mod.SHIFT -> "Shift"
+                    Mod.SHIFT -> ""                 // drawn as an arrow instead
                     Mod.SYM -> "Sym"
                     Mod.CTRL -> "Ctrl"
                     Mod.CURSOR -> "Cursor"
                 }
                 shrinkToModHeight()
                 val h = holds[kind.mod]
+                if (kind.mod == Mod.SHIFT) { shiftIcon = true; iconFilled = h != null }
                 if (h != null) {
                     bg = t.accent; fg = t.accentText
                     if (h.side != kind.side) { dim = true; enabled = false }  // the other one: dimmed orange
@@ -572,7 +651,7 @@ class KeyboardView(context: Context) : View(context) {
         }
 
         if (down && !isEnter && bg != t.accent) bg = t.pressed
-        return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled)
+        return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon)
     }
 
     // ---------------- Drawing ----------------
@@ -594,8 +673,9 @@ class KeyboardView(context: Context) : View(context) {
         // The keyboard's own rounded panel, in its background colour
         fill.color = t.bg
         val p = Layout.panelRect
-        canvas.drawRoundRect(p, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, fill)
-        drawGear(canvas, t)
+        canvas.drawRoundRect(panelLeft, p.top, panelRight, p.bottom, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, fill)
+        drawDot(canvas, t)
+        if (layer == Layer.CURSOR) drawGear(canvas, t)
         for (key in Layout.allKeys) {
             val kl = look(key) ?: continue
             drawKey(canvas, kl)
@@ -633,6 +713,10 @@ class KeyboardView(context: Context) : View(context) {
             val fm = text.fontMetrics
             c.drawText(k.label, k.frame.centerX(), k.frame.centerY() - (fm.ascent + fm.descent) / 2f, text)
         }
+        if (k.shiftIcon) drawShiftArrow(c, k)
+        if (k.bkspIcon) drawBackspace(c, k)
+        if (k.tabIcon != 0) drawTab(c, k)
+        if (k.arrowDeg >= 0) drawCursorArrow(c, k)
         k.capsDot?.let { dot ->
             fill.color = alpha(dot, k.opacity)
             c.drawCircle(k.frame.right - 11f, k.frame.top + 10f, 4f, fill)
@@ -643,32 +727,183 @@ class KeyboardView(context: Context) : View(context) {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
     }
 
-    /** Gear button with the connection dot, just above the panel's top-left corner. */
+    private val arrowPath = Path()
+    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+    }
+
+    /**
+     * The Shift symbol: an upward arrow with a triangular head and a short stem,
+     * sized to the key (about half its height). Outlined normally, solid while held.
+     */
+    private fun drawShiftArrow(c: Canvas, k: Look) =
+        shiftArrowAt(c, k.frame.centerX(), k.frame.centerY(), k.frame.height() * 0.52f, alpha(k.fg, k.opacity), k.iconFilled)
+
+    /** Shift arrow centred at (cx, cy), h tall. */
+    private fun shiftArrowAt(c: Canvas, cx: Float, cy: Float, h: Float, color: Int, filled: Boolean) {
+        val w = h * 0.92f                          // arrow width
+        val top = cy - h / 2
+        val neck = top + h * 0.50f                 // where the head meets the stem
+        val stem = w * 0.23f                       // half the stem width
+        arrowPath.reset()
+        arrowPath.moveTo(cx, top)
+        arrowPath.lineTo(cx + w / 2, neck)
+        arrowPath.lineTo(cx + stem, neck)
+        arrowPath.lineTo(cx + stem, top + h)
+        arrowPath.lineTo(cx - stem, top + h)
+        arrowPath.lineTo(cx - stem, neck)
+        arrowPath.lineTo(cx - w / 2, neck)
+        arrowPath.close()
+        arrowPaint.color = color
+        arrowPaint.strokeWidth = (h * 0.09f).coerceAtLeast(1.5f)
+        arrowPaint.style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+        c.drawPath(arrowPath, arrowPaint)
+    }
+
+    /** A cursor arrow, pointing right and then rotated, sized to the key. */
+    private fun drawCursorArrow(c: Canvas, k: Look) {
+        val f = k.frame
+        val len = min(f.width(), f.height()) * 0.46f   // tip to tail
+        val head = len * 0.40f
+        stroke.color = alpha(k.fg, k.opacity)
+        stroke.strokeWidth = (len * 0.11f).coerceAtLeast(1.5f)
+        stroke.strokeJoin = Paint.Join.ROUND
+        c.save()
+        c.translate(f.centerX(), f.centerY())
+        c.rotate(k.arrowDeg.toFloat())
+        val tip = len / 2
+        c.drawLine(-len / 2, 0f, tip, 0f, stroke)
+        c.drawLine(tip - head, -head, tip, 0f, stroke)
+        c.drawLine(tip - head, head, tip, 0f, stroke)
+        c.restore()
+    }
+
+    /**
+     * The two Tab keys, drawn to the key's size:
+     *   Tab:       "Tab" then an arrow running right into a bar   (Tab ->|)
+     *   Shift-Tab: a bar with an arrow running left, the Shift arrow, then "Tab"  (|<- shift Tab)
+     */
+    private fun drawTab(c: Canvas, k: Look) {
+        val f = k.frame
+        val color = alpha(k.fg, k.opacity)
+        val cy = f.centerY()
+        val ih = f.height() * 0.40f                // symbol height
+        val iw = ih * 1.35f                        // symbol width
+        val gap = f.height() * 0.14f
+        text.typeface = medium
+        text.textSize = f.height() * 0.34f
+        val tw = text.measureText("Tab")
+        val sh = ih * 0.95f                        // shift arrow height
+        val sw = sh * 0.92f
+        val total = if (k.tabIcon == 1) tw + gap + iw else iw + gap * 0.9f + sw + gap * 0.6f + tw
+        var x = f.centerX() - total / 2
+
+        val lw = (ih * 0.11f).coerceAtLeast(1.5f)
+        stroke.color = color
+        stroke.strokeWidth = lw
+        val head = ih * 0.34f                      // arrowhead length
+        fun word(at: Float) {
+            text.color = color
+            text.textAlign = Paint.Align.LEFT
+            val fm = text.fontMetrics
+            c.drawText("Tab", at, cy - (fm.ascent + fm.descent) / 2f, text)
+            text.textAlign = Paint.Align.CENTER
+        }
+        if (k.tabIcon == 1) {
+            word(x); x += tw + gap
+            val bar = x + iw
+            c.drawLine(x, cy, bar - lw * 1.2f, cy, stroke)                      // shaft
+            c.drawLine(bar - lw * 1.2f - head, cy - head, bar - lw * 1.2f, cy, stroke)
+            c.drawLine(bar - lw * 1.2f - head, cy + head, bar - lw * 1.2f, cy, stroke)
+            c.drawLine(bar, cy - ih / 2, bar, cy + ih / 2, stroke)              // bar
+        } else {
+            val bar = x
+            c.drawLine(bar, cy - ih / 2, bar, cy + ih / 2, stroke)              // bar
+            c.drawLine(bar + lw * 1.2f, cy, bar + iw, cy, stroke)                // shaft
+            c.drawLine(bar + lw * 1.2f + head, cy - head, bar + lw * 1.2f, cy, stroke)
+            c.drawLine(bar + lw * 1.2f + head, cy + head, bar + lw * 1.2f, cy, stroke)
+            x += iw + gap * 0.9f
+            shiftArrowAt(c, x + sw / 2, cy, sh, color, false)
+            x += sw + gap * 0.6f
+            word(x)
+        }
+    }
+
+    /**
+     * The Backspace symbol: a key shape pointing left with an x inside, sized to the key.
+     * Outlined normally; while pressed it is solid with the x cut out in the key colour.
+     */
+    private fun drawBackspace(c: Canvas, k: Look) {
+        val f = k.frame
+        val h = f.height() * 0.46f                 // symbol height
+        val w = h * 1.45f                          // symbol width
+        val cx = f.centerX()
+        val cy = f.centerY()
+        val left = cx - w / 2
+        val right = cx + w / 2
+        val shoulder = left + h * 0.45f            // where the point meets the body
+        arrowPath.reset()
+        arrowPath.moveTo(left, cy)
+        arrowPath.lineTo(shoulder, cy - h / 2)
+        arrowPath.lineTo(right, cy - h / 2)
+        arrowPath.lineTo(right, cy + h / 2)
+        arrowPath.lineTo(shoulder, cy + h / 2)
+        arrowPath.close()
+        val sw = (h * 0.09f).coerceAtLeast(1.5f)
+        arrowPaint.strokeWidth = sw
+        arrowPaint.color = alpha(k.fg, k.opacity)
+        arrowPaint.style = if (k.iconFilled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+        c.drawPath(arrowPath, arrowPaint)
+
+        // the x, centred in the body
+        val xc = (shoulder + right) / 2 + h * 0.03f
+        val a = h * 0.17f
+        arrowPaint.style = Paint.Style.STROKE
+        arrowPaint.strokeWidth = sw * 1.05f
+        if (k.iconFilled) arrowPaint.color = alpha(k.bg, k.opacity)
+        c.drawLine(xc - a, cy - a, xc + a, cy + a, arrowPaint)
+        c.drawLine(xc - a, cy + a, xc + a, cy - a, arrowPaint)
+    }
+
+    /** Connection dot, inside the panel's top-right corner, above the Del key. */
+    private fun drawDot(c: Canvas, t: Theme) {
+        fill.color = when (statusDot) {
+            1 -> if (busy) t.accent else t.ok   // green connected, amber while keys wait
+            2 -> 0xFFF85149.toInt()              // red: not connected
+            else -> t.accent                     // amber: connecting
+        }
+        c.drawCircle(panelRight - 14f, Layout.panelRect.top + 9.5f, 4.5f, fill)
+    }
+
+    /** Gear button on the Cursor screen. */
     private fun drawGear(c: Canvas, t: Theme) {
         val g = Layout.gearRect
-        fill.color = t.gearBg
-        c.drawRoundRect(g, 7f, 7f, fill)
+        fill.color = alpha(0x73000000, 1f)
+        c.drawRoundRect(g.left, g.top + 1f, g.right, g.bottom + 1f, 12f, 12f, fill)
+        fill.color = t.key
+        c.drawRoundRect(g, 12f, 12f, fill)
 
-        // gear: a ring with eight teeth
-        val cx = g.left + 13f
+        // gear: a solid cog with eight teeth and a hole in the middle, sized to the button
+        val cx = g.centerX()
         val cy = g.centerY()
-        stroke.color = t.gearFg
-        stroke.strokeWidth = 1.8f
-        c.drawCircle(cx, cy, 4.2f, stroke)
-        stroke.strokeWidth = 2.4f
+        val outer = g.height() * 0.34f            // tip of the teeth
+        val root = outer * 0.74f                   // between the teeth
+        arrowPath.reset()
         for (i in 0 until 8) {
-            val a = Math.toRadians(i * 45.0)
-            val ca = Math.cos(a).toFloat()
-            val sa = Math.sin(a).toFloat()
-            c.drawLine(cx + ca * 5.6f, cy + sa * 5.6f, cx + ca * 7.6f, cy + sa * 7.6f, stroke)
+            val mid = i * 45.0
+            val pts = listOf(root to mid - 18.0, outer to mid - 10.0, outer to mid + 10.0, root to mid + 18.0)
+            for ((j, pt) in pts.withIndex()) {
+                val a = Math.toRadians(pt.second)
+                val px = cx + pt.first * Math.cos(a).toFloat()
+                val py = cy + pt.first * Math.sin(a).toFloat()
+                if (i == 0 && j == 0) arrowPath.moveTo(px, py) else arrowPath.lineTo(px, py)
+            }
         }
-
-        // connection dot: green connected, amber connecting or keys waiting, red offline
-        fill.color = when (statusDot) {
-            1 -> if (busy) t.accent else t.ok
-            2 -> 0xFFF85149.toInt()
-            else -> t.accent
-        }
-        c.drawCircle(g.right - 11f, cy, 4.5f, fill)
+        arrowPath.close()
+        arrowPaint.style = Paint.Style.FILL
+        arrowPaint.color = t.keyText
+        c.drawPath(arrowPath, arrowPaint)
+        fill.color = t.key
+        c.drawCircle(cx, cy, outer * 0.36f, fill)
     }
 }
