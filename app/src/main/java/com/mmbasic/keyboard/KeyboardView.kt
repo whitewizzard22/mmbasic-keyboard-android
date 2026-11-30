@@ -57,6 +57,7 @@ class Look(
     val bkspIcon: Boolean = false,       // draw the Backspace symbol instead of a label
     val tabIcon: Int = 0,                // 1 = Tab (Tab ->|), 2 = Shift-Tab (|<- shift Tab)
     val arrowDeg: Int = -1,              // cursor arrow: 0 right, 90 down, 180 left, 270 up (-1 none)
+    val gearIcon: Boolean = false,       // Del while Ctrl is held: the settings gear
 )
 
 class Theme(
@@ -97,8 +98,6 @@ object Layout {
     // (deeper at the top, to hold the connection dot in its top-right corner)
     val panelRect = RectF(37f, 17f, 807f, 377f)
     const val PANEL_RADIUS = 18f
-    // Gear button on the Cursor screen: centred under the Tab keys, above the bottom row
-    val gearRect = RectF(394f, 272f, 450f, 316f)
     // Border around the panel, in dp: the same on all four sides where the screen allows
     const val BORDER_DP = 24f
 
@@ -348,22 +347,24 @@ class KeyboardView(context: Context) : View(context) {
                 touchDown(e.getPointerId(i), (e.getX(i) - ox) / scale, (e.getY(i) - oy) / scale)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> touchUp(e.getPointerId(e.actionIndex))
-            MotionEvent.ACTION_CANCEL -> { stopRepeat(); holds.clear(); pressed.clear(); pointerKeys.clear() }
+            MotionEvent.ACTION_CANCEL -> { stopRepeat(); cancelGearHold(); holds.clear(); pressed.clear(); pointerKeys.clear() }
         }
         invalidate()
         return true
     }
 
     private fun touchDown(pointer: Int, x: Float, y: Float) {
-        // The gear on the Cursor screen opens the settings
-        if (layer == Layer.CURSOR && Layout.gearRect.contains(x, y)) {
-            stopRepeat()
-            onOpenSettings?.invoke()
-            return
-        }
         val key = hitTest(x, y) ?: return
         val kl = look(key) ?: return
         if (!kl.enabled) return
+        if (kl.gearIcon) {                 // Ctrl + Del (shown as a gear): hold to open the settings
+            stopRepeat()
+            press(key, pointer)            // highlight and one buzz
+            gearPointer = pointer
+            removeCallbacks(gearHold)
+            postDelayed(gearHold, GEAR_HOLD_MS)
+            return
+        }
         when (val k = key.kind) {
             is Kind.ModKey -> {
                 if (holds.containsKey(k.mod)) return            // the first finger stays in charge
@@ -385,6 +386,7 @@ class KeyboardView(context: Context) : View(context) {
 
     /** Only the finger that pressed a modifier releases it, wherever it lifts. */
     private fun touchUp(pointer: Int) {
+        if (pointer == gearPointer) cancelGearHold()          // lifted too soon: nothing happens
         if (pointer == repeatPointer) stopRepeat()
         holds.entries.removeAll { it.value.pointer == pointer }
         pointerKeys.remove(pointer)?.let { pressed.remove(it) }
@@ -410,8 +412,9 @@ class KeyboardView(context: Context) : View(context) {
                 val code = codeFor(key)
                 if (code == null) { stopRepeat(); return }
                 sendCode(key, code)
-                // buzz for each repeat too, kept short enough to leave a gap before the next
-                tick(maxMs = 1000L / repeatRate.coerceIn(1, 100) * 6 / 10)
+                // Buzz for repeats too: always a full-length buzz (short ones can't be felt),
+                // but at most about 9 a second, so at fast rates it marks every 2nd or 4th repeat.
+                if (android.os.SystemClock.uptimeMillis() - lastBuzz >= 110L) tick()
                 invalidate()
             }
             postDelayed(this, (1000L / repeatRate.coerceIn(1, 100)).coerceAtLeast(10L))
@@ -431,7 +434,29 @@ class KeyboardView(context: Context) : View(context) {
         repeatPointer = -1
     }
 
+    // ---------------- Settings gear (Ctrl + Del) ----------------
+    // Held for half a second: three buzzes, then the settings open.
+    // Lifting sooner, or letting go of Ctrl first, does nothing.
+
+    private val GEAR_HOLD_MS = 500L
+    private var gearPointer = -1
+
+    private val gearHold = Runnable {
+        val held = gearPointer >= 0
+        gearPointer = -1
+        if (held && layer == Layer.CTRL) {
+            buzzThree()
+            onOpenSettings?.invoke()
+        }
+    }
+
+    private fun cancelGearHold() {
+        removeCallbacks(gearHold)
+        gearPointer = -1
+    }
+
     override fun onDetachedFromWindow() {
+        cancelGearHold()
         stopRepeat()
         super.onDetachedFromWindow()
     }
@@ -453,8 +478,11 @@ class KeyboardView(context: Context) : View(context) {
         }
     }
 
+    private var lastBuzz = 0L
+
     private fun tick(maxMs: Long = 60L) {
         if (!haptics) return
+        lastBuzz = android.os.SystemClock.uptimeMillis()
         val v = vibrator
         if (v != null && v.hasVibrator()) {
             // Label the buzz as touch feedback, so Android applies the touch-vibration
@@ -467,17 +495,40 @@ class KeyboardView(context: Context) : View(context) {
             } else {
                 VibrationEffect.createOneShot(minOf((15 + 55 * pct / 100).toLong(), maxMs).coerceAtLeast(8L), VibrationEffect.DEFAULT_AMPLITUDE)
             }
-            if (Build.VERSION.SDK_INT >= 33) {
-                v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(effect, AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build())
-            }
+            play(v, effect)
         } else {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+    }
+
+    /** Three quick buzzes: settings are opening. */
+    private fun buzzThree() {
+        if (!haptics) return
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        val pct = hapticStrength.coerceIn(10, 100)
+        val on = if (v.hasAmplitudeControl()) 60L else (15 + 55 * pct / 100).toLong()
+        val timings = longArrayOf(0, on, 90, on, 90, on)
+        val effect = if (v.hasAmplitudeControl()) {
+            val a = (255 * pct / 100).coerceIn(1, 255)
+            VibrationEffect.createWaveform(timings, intArrayOf(0, a, 0, a, 0, a), -1)
+        } else {
+            VibrationEffect.createWaveform(timings, -1)
+        }
+        lastBuzz = android.os.SystemClock.uptimeMillis()
+        play(v, effect)
+    }
+
+    /** Label buzzes as touch feedback, so Android applies the touch-vibration setting. */
+    private fun play(v: Vibrator, effect: VibrationEffect) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+        } else {
+            @Suppress("DEPRECATION")
+            v.vibrate(effect, AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build())
         }
     }
 
@@ -576,6 +627,7 @@ class KeyboardView(context: Context) : View(context) {
         var shiftIcon = false
         var iconFilled = false
         var bkspIcon = false
+        var gearIcon = false
         var radii = r(9f, 9f, 9f, 9f)
         var shadow = true
         val isEnter = kind is Kind.Enter
@@ -609,7 +661,10 @@ class KeyboardView(context: Context) : View(context) {
                 bg = if (kind.code == 32) t.key else t.fn
                 size = 14f; label = kind.label
                 if (kind.code == 8) { shrinkToModHeight(); label = ""; bkspIcon = true; iconFilled = down }
-                if (l == Layer.CTRL) { dim = true; enabled = false }
+                if (l == Layer.CTRL) {
+                    if (kind.code == 127) { label = ""; gearIcon = true }   // Del becomes the settings gear
+                    else { dim = true; enabled = false }
+                }
             }
             is Kind.Enter -> {
                 bg = if (down) t.enterPressed else t.enter
@@ -651,7 +706,7 @@ class KeyboardView(context: Context) : View(context) {
         }
 
         if (down && !isEnter && bg != t.accent) bg = t.pressed
-        return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon)
+        return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon, gearIcon = gearIcon)
     }
 
     // ---------------- Drawing ----------------
@@ -675,7 +730,6 @@ class KeyboardView(context: Context) : View(context) {
         val p = Layout.panelRect
         canvas.drawRoundRect(panelLeft, p.top, panelRight, p.bottom, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, fill)
         drawDot(canvas, t)
-        if (layer == Layer.CURSOR) drawGear(canvas, t)
         for (key in Layout.allKeys) {
             val kl = look(key) ?: continue
             drawKey(canvas, kl)
@@ -717,6 +771,7 @@ class KeyboardView(context: Context) : View(context) {
         if (k.bkspIcon) drawBackspace(c, k)
         if (k.tabIcon != 0) drawTab(c, k)
         if (k.arrowDeg >= 0) drawCursorArrow(c, k)
+        if (k.gearIcon) cogAt(c, k.frame.centerX(), k.frame.centerY(), k.frame.height() * 0.36f, alpha(k.fg, k.opacity), k.bg)
         k.capsDot?.let { dot ->
             fill.color = alpha(dot, k.opacity)
             c.drawCircle(k.frame.right - 11f, k.frame.top + 10f, 4f, fill)
@@ -875,18 +930,8 @@ class KeyboardView(context: Context) : View(context) {
         c.drawCircle(panelRight - 14f, Layout.panelRect.top + 9.5f, 4.5f, fill)
     }
 
-    /** Gear button on the Cursor screen. */
-    private fun drawGear(c: Canvas, t: Theme) {
-        val g = Layout.gearRect
-        fill.color = alpha(0x73000000, 1f)
-        c.drawRoundRect(g.left, g.top + 1f, g.right, g.bottom + 1f, 12f, 12f, fill)
-        fill.color = t.key
-        c.drawRoundRect(g, 12f, 12f, fill)
-
-        // gear: a solid cog with eight teeth and a hole in the middle, sized to the button
-        val cx = g.centerX()
-        val cy = g.centerY()
-        val outer = g.height() * 0.34f            // tip of the teeth
+    /** A settings cog: eight square-cut teeth and a hole, `outer` = radius to the tooth tips. */
+    private fun cogAt(c: Canvas, cx: Float, cy: Float, outer: Float, color: Int, holeColor: Int) {
         val root = outer * 0.74f                   // between the teeth
         arrowPath.reset()
         for (i in 0 until 8) {
@@ -901,9 +946,9 @@ class KeyboardView(context: Context) : View(context) {
         }
         arrowPath.close()
         arrowPaint.style = Paint.Style.FILL
-        arrowPaint.color = t.keyText
+        arrowPaint.color = color
         c.drawPath(arrowPath, arrowPaint)
-        fill.color = t.key
+        fill.color = holeColor
         c.drawCircle(cx, cy, outer * 0.36f, fill)
     }
 }
