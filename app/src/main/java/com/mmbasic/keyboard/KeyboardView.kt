@@ -361,8 +361,9 @@ class KeyboardView(context: Context) : View(context) {
             stopRepeat()
             press(key, pointer)            // highlight and one buzz
             gearPointer = pointer
+            gearStep = 0
             removeCallbacks(gearHold)
-            postDelayed(gearHold, GEAR_HOLD_MS)
+            postDelayed(gearHold, GEAR_STEP_MS)
             return
         }
         when (val k = key.kind) {
@@ -435,18 +436,27 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     // ---------------- Settings gear (Ctrl + Del) ----------------
-    // Held for half a second: three buzzes, then the settings open.
+    // Press: one buzz. Keep holding: a buzz every 250 ms (2nd, 3rd, 4th), and at one
+    // second the 5th buzz is a long one (five times as long) and the settings open.
     // Lifting sooner, or letting go of Ctrl first, does nothing.
 
-    private val GEAR_HOLD_MS = 500L
+    private val GEAR_STEP_MS = 250L
     private var gearPointer = -1
+    private var gearStep = 0
 
-    private val gearHold = Runnable {
-        val held = gearPointer >= 0
-        gearPointer = -1
-        if (held && layer == Layer.CTRL) {
-            buzzThree()
-            onOpenSettings?.invoke()
+    private val gearHold: Runnable = object : Runnable {
+        override fun run() {
+            if (gearPointer < 0) return
+            if (layer != Layer.CTRL) { gearPointer = -1; return }
+            gearStep++
+            if (gearStep < 4) {
+                tick()
+                postDelayed(this, GEAR_STEP_MS)
+            } else {
+                gearPointer = -1
+                buzzLong()
+                onOpenSettings?.invoke()
+            }
         }
     }
 
@@ -501,19 +511,16 @@ class KeyboardView(context: Context) : View(context) {
         }
     }
 
-    /** Three quick buzzes: settings are opening. */
-    private fun buzzThree() {
+    /** One long buzz (five times a key buzz): settings are opening. */
+    private fun buzzLong() {
         if (!haptics) return
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
         val pct = hapticStrength.coerceIn(10, 100)
-        val on = if (v.hasAmplitudeControl()) 60L else (15 + 55 * pct / 100).toLong()
-        val timings = longArrayOf(0, on, 90, on, 90, on)
         val effect = if (v.hasAmplitudeControl()) {
-            val a = (255 * pct / 100).coerceIn(1, 255)
-            VibrationEffect.createWaveform(timings, intArrayOf(0, a, 0, a, 0, a), -1)
+            VibrationEffect.createOneShot(60L * 5, (255 * pct / 100).coerceIn(1, 255))
         } else {
-            VibrationEffect.createWaveform(timings, -1)
+            VibrationEffect.createOneShot((15 + 55 * pct / 100).toLong() * 5, VibrationEffect.DEFAULT_AMPLITUDE)
         }
         lastBuzz = android.os.SystemClock.uptimeMillis()
         play(v, effect)
