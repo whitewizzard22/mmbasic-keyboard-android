@@ -1,7 +1,6 @@
 package com.mmbasic.keyboard
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -11,15 +10,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.text.InputType
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.Switch
-import android.widget.TextView
 
 class MainActivity : Activity() {
 
@@ -29,6 +23,9 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
 
     @Volatile private var wifi: Network? = null
+    private var linkState = 0          // 0 connecting, 1 connected, 2 offline
+    private var linkReason = ""
+    private var settingsOpen = false
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,29 +37,26 @@ class MainActivity : Activity() {
         }
 
         keyboard = KeyboardView(this)
-        keyboard.theme = if (prefs.getBoolean("light", false)) Theme.LIGHT else Theme.DARK
-        keyboard.haptics = prefs.getBoolean("haptics", true)
         setContentView(keyboard)
+        applyToKeyboard(loadSettings())
 
-        val host = prefs.getString("host", "192.168.4.1") ?: "192.168.4.1"
-        val port = prefs.getInt("port", 5000)
-        keyboard.statusText = "$host:$port"
-
-        link = PicoLink(host, port, { wifi }) { status ->
+        val s = loadSettings()
+        link = PicoLink(s.host, s.port, { wifi }) { status ->
             main.post {
-                val h = prefs.getString("host", "192.168.4.1")
-                val p = prefs.getInt("port", 5000)
                 when (status) {
-                    is PicoLink.Status.Connecting -> { keyboard.statusDot = 0; keyboard.statusText = "Connecting to $h…" }
-                    is PicoLink.Status.Connected -> { keyboard.statusDot = 1; keyboard.statusText = "$h:$p" }
-                    is PicoLink.Status.Offline -> { keyboard.statusDot = 2; keyboard.statusText = status.reason }
+                    is PicoLink.Status.Connecting -> { linkState = 0; linkReason = "" }
+                    is PicoLink.Status.Connected -> { linkState = 1; linkReason = "" }
+                    is PicoLink.Status.Offline -> { linkState = 2; linkReason = status.reason }
                 }
+                keyboard.statusDot = linkState
             }
         }
         keyboard.onSend = { bytes ->
             link.send(bytes)
             keyboard.busy = true
         }
+        // Repeats pause while more than a few keys are waiting for the Pico
+        keyboard.canRepeat = { link.unconfirmed() < 4 }
         keyboard.onOpenSettings = { showSettings() }
 
         watchWifi()
@@ -133,54 +127,68 @@ class MainActivity : Activity() {
         main.postDelayed({ pollBusy() }, 150)
     }
 
-    @Suppress("DEPRECATION")
+    // ---------------- Settings ----------------
+
+    private fun loadSettings() = Settings(
+        host = prefs.getString("host", "192.168.4.1") ?: "192.168.4.1",
+        port = prefs.getInt("port", 5000),
+        // older versions stored "light"; Dark Style is its opposite
+        dark = prefs.getBoolean("dark", !prefs.getBoolean("light", false)),
+        vibrate = prefs.getBoolean("haptics", true),
+        intensity = prefs.getInt("intensity", 70),
+        repeatDelay = prefs.getInt("repeatDelay", 500),
+        repeatRate = prefs.getInt("repeatRate", 20),
+    )
+
+    private fun applyToKeyboard(s: Settings) {
+        keyboard.theme = if (s.dark) Theme.DARK else Theme.LIGHT
+        keyboard.haptics = s.vibrate
+        keyboard.hapticStrength = s.intensity
+        keyboard.repeatDelayMs = s.repeatDelay.toLong()
+        keyboard.repeatRate = s.repeatRate
+    }
+
     private fun showSettings() {
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad * 2, pad, pad * 2, 0)
-        }
-        fun caption(s: String) = TextView(this).apply { text = s; setPadding(0, pad / 2, 0, 0) }
-
-        val hostField = EditText(this).apply {
-            setText(prefs.getString("host", "192.168.4.1"))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            isSingleLine = true
-        }
-        val portField = EditText(this).apply {
-            setText(prefs.getInt("port", 5000).toString())
-            inputType = InputType.TYPE_CLASS_NUMBER
-            isSingleLine = true
-        }
-        val lightSwitch = Switch(this).apply { text = "Light style"; isChecked = prefs.getBoolean("light", false) }
-        val hapticSwitch = Switch(this).apply { text = "Key-press vibration"; isChecked = prefs.getBoolean("haptics", true) }
-
-        box.addView(caption("Pico address"))
-        box.addView(hostField)
-        box.addView(caption("Port"))
-        box.addView(portField)
-        box.addView(lightSwitch)
-        box.addView(hapticSwitch)
-        box.addView(caption("Join the PicoKeyboard Wi-Fi in Android's settings first. If Android warns it has no internet, choose to stay connected."))
-
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Settings")
-            .setView(box)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save") { _, _ ->
-                val host = hostField.text.toString().trim().ifEmpty { "192.168.4.1" }
-                val port = portField.text.toString().toIntOrNull()?.takeIf { it in 1..65535 } ?: 5000
+        if (settingsOpen) return
+        settingsOpen = true
+        val before = loadSettings()
+        SettingsScreen(
+            this, before,
+            status = { LinkStatus(linkState, linkReason, link.unconfirmed(), keyboard.lastSent) },
+            onSave = { s ->
                 prefs.edit()
-                    .putString("host", host)
-                    .putInt("port", port)
-                    .putBoolean("light", lightSwitch.isChecked)
-                    .putBoolean("haptics", hapticSwitch.isChecked)
+                    .putString("host", s.host)
+                    .putInt("port", s.port)
+                    .putBoolean("dark", s.dark)
+                    .putBoolean("haptics", s.vibrate)
+                    .putInt("intensity", s.intensity)
+                    .putInt("repeatDelay", s.repeatDelay)
+                    .putInt("repeatRate", s.repeatRate)
                     .apply()
-                keyboard.theme = if (lightSwitch.isChecked) Theme.LIGHT else Theme.DARK
-                keyboard.haptics = hapticSwitch.isChecked
-                link.update(host, port)
+                applyToKeyboard(s)
+                if (s.host != before.host || s.port != before.port) link.update(s.host, s.port)
+            },
+            onClosed = { settingsOpen = false; goFullScreen() },
+        ).show { d -> hideBars(d.window) }
+    }
+
+    /** Hide the system bars on a dialog's window too. */
+    @Suppress("DEPRECATION")
+    private fun hideBars(w: android.view.Window?) {
+        w ?: return
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false)
+            w.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             }
-            .setOnDismissListener { goFullScreen() }
-            .show()
+        } else {
+            w.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN)
+        }
     }
 }

@@ -9,6 +9,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
+import android.media.AudioAttributes
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -56,18 +58,22 @@ class Theme(
     val bg: Int, val key: Int, val keyText: Int, val fn: Int, val mod: Int, val modText: Int,
     val accent: Int, val accentText: Int, val enter: Int, val enterPressed: Int, val warn: Int,
     val status: Int, val ok: Int, val dotOff: Int, val pressed: Int,
+    // Around the keyboard panel, and the gear button that sits there
+    val outside: Int, val gearBg: Int, val gearFg: Int,
 ) {
     companion object {
         val DARK = Theme(
             0xFF0E1116.toInt(), 0xFF222933.toInt(), 0xFFE6EDF3.toInt(), 0xFF2B323D.toInt(),
             0xFF36404D.toInt(), 0xFFE6EDF3.toInt(), 0xFFF2A93B.toInt(), 0xFF1A1205.toInt(),
             0xFF2F6FDB.toInt(), 0xFF4A84E6.toInt(), 0xFFFF8A80.toInt(), 0xFF9AA7B7.toInt(),
-            0xFF3FB950.toInt(), 0xFF55606E.toInt(), 0xFF465264.toInt())
+            0xFF3FB950.toInt(), 0xFF55606E.toInt(), 0xFF465264.toInt(),
+            0xFF2A2F37.toInt(), 0xFF3A414B.toInt(), 0xFFC9D3DE.toInt())
         val LIGHT = Theme(
             0xFFD1D5DB.toInt(), 0xFFFFFFFF.toInt(), 0xFF111418.toInt(), 0xFFE9ECF0.toInt(),
             0xFFAAB3BF.toInt(), 0xFF111418.toInt(), 0xFFE39A2D.toInt(), 0xFF1A1205.toInt(),
             0xFF2563EB.toInt(), 0xFF3B74F0.toInt(), 0xFFB42318.toInt(), 0xFF3E4651.toInt(),
-            0xFF1A7F37.toInt(), 0xFF7F8894.toInt(), 0xFFC3CBD6.toInt())
+            0xFF1A7F37.toInt(), 0xFF7F8894.toInt(), 0xFFC3CBD6.toInt(),
+            0xFF000000.toInt(), 0xFF1F242B.toInt(), 0xFFE6EDF3.toInt())
     }
 }
 
@@ -82,7 +88,10 @@ object Layout {
     const val ROW_H = 52f
     private const val TOP_ROW_H = 33f
     const val MOD_SCALE = 0.8f
-    val statusRect = RectF(47f, 8f, 797f, 30f)
+    // Rounded panel behind the keys, and the gear button just above its top-left corner
+    val panelRect = RectF(37f, 27f, 807f, 377f)
+    const val PANEL_RADIUS = 18f
+    val gearRect = RectF(37f, 2f, 79f, 24f)
 
     private const val Y_TOP = 36f
     private const val Y_NUM = 83f
@@ -201,10 +210,13 @@ class KeyboardView(context: Context) : View(context) {
     var theme: Theme = Theme.DARK
         set(v) { field = v; invalidate() }
     var haptics = true
+    var hapticStrength = 70          // 10..100 %
+    var repeatDelayMs = 500L         // hold this long before a key starts repeating
+    var repeatRate = 20              // repeats per second after that
     var onSend: ((ByteArray) -> Unit)? = null
     var onOpenSettings: (() -> Unit)? = null
-    var statusText = "Connecting…"
-        set(v) { field = v; invalidate() }
+    /** Return false to pause repeats while the link is backed up. */
+    var canRepeat: (() -> Boolean)? = null
     var statusDot = 0   // 0 = connecting, 1 = connected, 2 = offline
         set(v) { field = v; invalidate() }
     var busy = false    // keys waiting for the Pico's confirmation
@@ -214,7 +226,9 @@ class KeyboardView(context: Context) : View(context) {
     private var caps = false
     private val pressed = HashSet<String>()
     private val pointerKeys = HashMap<Int, String>()
-    private var lastSent = "Ready"
+    /** The last code sent, for the settings screen's status panel. */
+    var lastSent = "Nothing sent yet"
+        private set
 
     // Sym layer: one symbol per key, covering every printable ASCII symbol
     private val symLetters = mapOf(
@@ -266,14 +280,16 @@ class KeyboardView(context: Context) : View(context) {
                 touchDown(e.getPointerId(i), (e.getX(i) - ox) / scale, (e.getY(i) - oy) / scale)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> touchUp(e.getPointerId(e.actionIndex))
-            MotionEvent.ACTION_CANCEL -> { holds.clear(); pressed.clear(); pointerKeys.clear() }
+            MotionEvent.ACTION_CANCEL -> { stopRepeat(); holds.clear(); pressed.clear(); pointerKeys.clear() }
         }
         invalidate()
         return true
     }
 
     private fun touchDown(pointer: Int, x: Float, y: Float) {
-        if (layer == Layer.NORMAL && Layout.statusRect.contains(x, y) && x < Layout.statusRect.left + 300) {
+        // The gear (and the space around it above the panel) opens the settings
+        if (layer == Layer.NORMAL && y < Layout.panelRect.top && x < Layout.gearRect.right + 40f) {
+            stopRepeat()
             onOpenSettings?.invoke()
             return
         }
@@ -293,16 +309,61 @@ class KeyboardView(context: Context) : View(context) {
             else -> {
                 val code = codeFor(key) ?: return
                 press(key, pointer)
-                onSend?.invoke(byteArrayOf(code.toByte()))
-                lastSent = String.format("Sent 0x%02X  ", code) + describe(key, code)
+                sendCode(key, code)
+                startRepeat(key, pointer)
             }
         }
     }
 
     /** Only the finger that pressed a modifier releases it, wherever it lifts. */
     private fun touchUp(pointer: Int) {
+        if (pointer == repeatPointer) stopRepeat()
         holds.entries.removeAll { it.value.pointer == pointer }
         pointerKeys.remove(pointer)?.let { pressed.remove(it) }
+    }
+
+    private fun sendCode(key: KeyDef, code: Int) {
+        onSend?.invoke(byteArrayOf(code.toByte()))
+        lastSent = String.format("0x%02X  ", code) + describe(key, code)
+    }
+
+    // ---------------- Key repeat ----------------
+    // Like a PC keyboard: hold a key and, after the delay, it repeats at the rate.
+    // Only the most recently pressed key repeats; modifiers and Caps never do.
+    // The code is worked out again for each repeat, so it follows the modifiers held now.
+
+    private var repeatKey: KeyDef? = null
+    private var repeatPointer = -1
+
+    private val repeatTick = object : Runnable {
+        override fun run() {
+            val key = repeatKey ?: return
+            if (canRepeat?.invoke() != false) {           // skip a beat while the link catches up
+                val code = codeFor(key)
+                if (code == null) { stopRepeat(); return }
+                sendCode(key, code)
+                invalidate()
+            }
+            postDelayed(this, (1000L / repeatRate.coerceIn(1, 100)).coerceAtLeast(10L))
+        }
+    }
+
+    private fun startRepeat(key: KeyDef, pointer: Int) {
+        stopRepeat()
+        repeatKey = key
+        repeatPointer = pointer
+        postDelayed(repeatTick, repeatDelayMs.coerceAtLeast(50L))
+    }
+
+    private fun stopRepeat() {
+        removeCallbacks(repeatTick)
+        repeatKey = null
+        repeatPointer = -1
+    }
+
+    override fun onDetachedFromWindow() {
+        stopRepeat()
+        super.onDetachedFromWindow()
     }
 
     private fun press(key: KeyDef, pointer: Int) {
@@ -326,7 +387,25 @@ class KeyboardView(context: Context) : View(context) {
         if (!haptics) return
         val v = vibrator
         if (v != null && v.hasVibrator()) {
-            v.vibrate(VibrationEffect.createOneShot(25, VibrationEffect.DEFAULT_AMPLITUDE))
+            // Label the buzz as touch feedback, so Android applies the touch-vibration
+            // setting rather than the media one (often turned down to zero on tablets).
+            // Intensity sets the motor strength; where the motor has no strength
+            // control, it sets the length of the buzz instead.
+            val pct = hapticStrength.coerceIn(10, 100)
+            val effect = if (v.hasAmplitudeControl()) {
+                VibrationEffect.createOneShot(60, (255 * pct / 100).coerceIn(1, 255))
+            } else {
+                VibrationEffect.createOneShot((15 + 55 * pct / 100).toLong(), VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                @Suppress("DEPRECATION")
+                v.vibrate(effect, AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build())
+            }
         } else {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
@@ -458,13 +537,12 @@ class KeyboardView(context: Context) : View(context) {
             is Kind.Enter -> {
                 bg = if (down) t.enterPressed else t.enter
                 fg = 0xFFFFFFFF.toInt(); size = 14f
-                if (kind.top) {
-                    label = "Enter"
-                    radii = r(9f, 9f, 0f, 0f)
-                    shadow = false
-                } else {
-                    radii = r(0f, 0f, 9f, 9f)
-                }
+                // Enter is drawn (and touched) as ONE tall key spanning the ASD and ZXC rows.
+                // Two halves each had a shadow, which showed through the lower half when the
+                // key was dimmed on the Ctrl screen and made it a darker blue.
+                if (!kind.top) return null
+                label = "Enter"
+                frame = RectF(key.cell.left, key.cell.top, key.cell.right, key.cell.top + Layout.ROW_H * 2 + Layout.GAP)
                 if (l == Layer.CTRL) { dim = true; enabled = false }
             }
             is Kind.Caps -> {
@@ -508,12 +586,16 @@ class KeyboardView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val t = theme
-        canvas.drawColor(t.bg)
+        canvas.drawColor(t.outside)
         canvas.save()
         canvas.translate(ox, oy)
         canvas.scale(scale, scale)
 
-        drawStatus(canvas, t)
+        // The keyboard's own rounded panel, in its background colour
+        fill.color = t.bg
+        val p = Layout.panelRect
+        canvas.drawRoundRect(p, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, fill)
+        drawGear(canvas, t)
         for (key in Layout.allKeys) {
             val kl = look(key) ?: continue
             drawKey(canvas, kl)
@@ -557,36 +639,36 @@ class KeyboardView(context: Context) : View(context) {
         }
     }
 
-    private fun drawStatus(c: Canvas, t: Theme) {
-        val s = Layout.statusRect
-        val cy = s.centerY()
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+    }
+
+    /** Gear button with the connection dot, just above the panel's top-left corner. */
+    private fun drawGear(c: Canvas, t: Theme) {
+        val g = Layout.gearRect
+        fill.color = t.gearBg
+        c.drawRoundRect(g, 7f, 7f, fill)
+
+        // gear: a ring with eight teeth
+        val cx = g.left + 13f
+        val cy = g.centerY()
+        stroke.color = t.gearFg
+        stroke.strokeWidth = 1.8f
+        c.drawCircle(cx, cy, 4.2f, stroke)
+        stroke.strokeWidth = 2.4f
+        for (i in 0 until 8) {
+            val a = Math.toRadians(i * 45.0)
+            val ca = Math.cos(a).toFloat()
+            val sa = Math.sin(a).toFloat()
+            c.drawLine(cx + ca * 5.6f, cy + sa * 5.6f, cx + ca * 7.6f, cy + sa * 7.6f, stroke)
+        }
+
+        // connection dot: green connected, amber connecting or keys waiting, red offline
         fill.color = when (statusDot) {
             1 -> if (busy) t.accent else t.ok
-            2 -> t.warn
+            2 -> 0xFFF85149.toInt()
             else -> t.accent
         }
-        c.drawCircle(s.left + 4f, cy, 4f, fill)
-
-        mono.color = t.status
-        mono.textAlign = Paint.Align.LEFT
-        val fm = mono.fontMetrics
-        val base = cy - (fm.ascent + fm.descent) / 2f
-        c.drawText("$statusText  ⚙", s.left + 16f, base, mono)
-
-        mono.textAlign = Paint.Align.RIGHT
-        c.drawText(lastSent, s.right, base, mono)
-
-        // modifier pill in the middle
-        val summary = modifierSummary
-        mono.textAlign = Paint.Align.CENTER
-        mono.textSize = 11f
-        val pw = mono.measureText(summary) + 24f
-        if (layer != Layer.NORMAL) {
-            fill.color = t.accent
-            c.drawRoundRect(RectF(s.centerX() - pw / 2, s.top + 2f, s.centerX() + pw / 2, s.bottom - 2f), 10f, 10f, fill)
-            mono.color = t.accentText
-        }
-        c.drawText(summary, s.centerX(), base, mono)
-        mono.textSize = 12f
+        c.drawCircle(g.right - 11f, cy, 4.5f, fill)
     }
 }
