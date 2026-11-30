@@ -359,11 +359,12 @@ class KeyboardView(context: Context) : View(context) {
         if (!kl.enabled) return
         if (kl.gearIcon) {                 // Ctrl + Del (shown as a gear): hold to open the settings
             stopRepeat()
-            press(key, pointer)            // highlight and one buzz
+            pointerKeys[pointer] = key.id  // highlight (no single buzz: the pulsing starts now)
+            pressed.add(key.id)
             gearPointer = pointer
-            gearStep = 0
             removeCallbacks(gearHold)
-            postDelayed(gearHold, GEAR_STEP_MS)
+            startPulse()
+            postDelayed(gearHold, GEAR_HOLD_MS)
             return
         }
         when (val k = key.kind) {
@@ -410,12 +411,13 @@ class KeyboardView(context: Context) : View(context) {
     private val repeatTick = object : Runnable {
         override fun run() {
             val key = repeatKey ?: return
+            // The delay is over: pulse until the key is released. This runs whatever the
+            // link is doing, so it is felt even while repeats are held back.
+            if (!pulsing) startPulse()
             if (canRepeat?.invoke() != false) {           // skip a beat while the link catches up
                 val code = codeFor(key)
                 if (code == null) { stopRepeat(); return }
                 sendCode(key, code)
-                // Once repeating starts, buzz continuously until the key is released
-                if (!repeatBuzzing) startRepeatBuzz()
                 invalidate()
             }
             postDelayed(this, (1000L / repeatRate.coerceIn(1, 100)).coerceAtLeast(10L))
@@ -431,38 +433,31 @@ class KeyboardView(context: Context) : View(context) {
 
     private fun stopRepeat() {
         removeCallbacks(repeatTick)
-        if (repeatBuzzing) { repeatBuzzing = false; vibrator?.cancel() }
+        stopPulse()
         repeatKey = null
         repeatPointer = -1
     }
 
     // ---------------- Settings gear (Ctrl + Del) ----------------
-    // Press: one buzz. Keep holding: a buzz every 500 ms (2nd, 3rd, 4th), and at two
-    // seconds the 5th buzz is a long one (five times as long) and the settings open.
+    // Press and hold: rapid pulsing; at two seconds a long buzz and the settings open.
     // Lifting sooner, or letting go of Ctrl first, does nothing.
 
-    private val GEAR_STEP_MS = 500L
+    private val GEAR_HOLD_MS = 2000L
     private var gearPointer = -1
-    private var gearStep = 0
 
-    private val gearHold: Runnable = object : Runnable {
-        override fun run() {
-            if (gearPointer < 0) return
-            if (layer != Layer.CTRL) { gearPointer = -1; return }
-            gearStep++
-            if (gearStep < 4) {
-                tick()
-                postDelayed(this, GEAR_STEP_MS)
-            } else {
-                gearPointer = -1
-                buzzLong()
-                onOpenSettings?.invoke()
-            }
+    private val gearHold = Runnable {
+        val held = gearPointer >= 0
+        gearPointer = -1
+        stopPulse()
+        if (held && layer == Layer.CTRL) {
+            buzzLong()
+            onOpenSettings?.invoke()
         }
     }
 
     private fun cancelGearHold() {
         removeCallbacks(gearHold)
+        if (gearPointer >= 0) stopPulse()
         gearPointer = -1
     }
 
@@ -512,22 +507,33 @@ class KeyboardView(context: Context) : View(context) {
         }
     }
 
-    /** A continuous buzz while a key repeats; stopRepeat() ends it. */
-    private var repeatBuzzing = false
+    /**
+     * Rapid pulsing (about 9 a second) while a key repeats or the settings gear is held.
+     * Each pulse is as long as a key buzz, so it can be felt; stopPulse() ends it.
+     */
+    private var pulsing = false
 
-    private fun startRepeatBuzz() {
+    private fun startPulse() {
         if (!haptics) return
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
         val pct = hapticStrength.coerceIn(10, 100)
-        // Loops a 500 ms "on" step for as long as the key is held
+        val on = if (v.hasAmplitudeControl()) 50L else maxOf(45L, (15 + 55 * pct / 100).toLong())
+        val off = 60L
         val effect = if (v.hasAmplitudeControl()) {
-            VibrationEffect.createWaveform(longArrayOf(0, 500), intArrayOf(0, (255 * pct / 100).coerceIn(1, 255)), 1)
+            VibrationEffect.createWaveform(longArrayOf(0, on, off), intArrayOf(0, (255 * pct / 100).coerceIn(1, 255), 0), 1)
         } else {
-            VibrationEffect.createWaveform(longArrayOf(0, 500), 1)
+            VibrationEffect.createWaveform(longArrayOf(0, on, off), 1)
         }
-        repeatBuzzing = true
+        pulsing = true
+        lastBuzz = android.os.SystemClock.uptimeMillis()
         play(v, effect)
+    }
+
+    private fun stopPulse() {
+        if (!pulsing) return
+        pulsing = false
+        vibrator?.cancel()
     }
 
     /** One long buzz (five times a key buzz): settings are opening. */
