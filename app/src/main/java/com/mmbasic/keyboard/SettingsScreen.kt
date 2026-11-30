@@ -81,6 +81,12 @@ class SettingsScreen(
 
     fun show(hideBars: (Dialog) -> Unit) {
         dialog.setContentView(root)
+        // When the on-screen keyboard opens, slide the screen up rather than shrinking it
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN)
+        // Re-fit whenever the screen size changes (e.g. rotation)
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) fitToScreen()
+        }
         dialog.setOnDismissListener { ticker.removeCallbacksAndMessages(null); onClosed() }
         dialog.setOnShowListener { hideBars(dialog) }
         render()
@@ -118,8 +124,13 @@ class SettingsScreen(
         root.removeAllViews()
         root.setBackgroundColor(c.bg)
 
+        // The screen is laid out at the keyboard's design size (844 x 390) and then
+        // enlarged evenly to fit, so a tablet shows the phone layout, just bigger.
+        val box = FrameLayout(activity)
+        root.addView(box, FrameLayout.LayoutParams(dpi(DESIGN_W), dpi(DESIGN_H), Gravity.CENTER))
+        frame = box
         val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        root.addView(row, FrameLayout.LayoutParams(MATCH, MATCH))
+        box.addView(row, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // ---- tabs down the left ----
         val rail = LinearLayout(activity).apply {
@@ -170,6 +181,19 @@ class SettingsScreen(
         right.addView(buttons, lp(MATCH, WRAP, top = 8))
         buttons.addView(button("Cancel", filled = false) { dialog.dismiss() })
         buttons.addView(button("Save", filled = true) { save() }, LinearLayout.LayoutParams(WRAP, dpi(44)).apply { leftMargin = dpi(10) })
+        fitToScreen()
+    }
+
+    private val DESIGN_W = 844
+    private val DESIGN_H = 390
+    private var frame: View? = null
+
+    private fun fitToScreen() {
+        val f = frame ?: return
+        if (root.width == 0 || root.height == 0) { root.post { fitToScreen() }; return }
+        val s = minOf(root.width / dp(DESIGN_W.toFloat()), root.height / dp(DESIGN_H.toFloat()))
+        f.scaleX = s
+        f.scaleY = s
     }
 
     private fun button(label: String, filled: Boolean, click: () -> Unit) = text(label, 15f, if (filled) c.accentText else c.text, bold = true).apply {

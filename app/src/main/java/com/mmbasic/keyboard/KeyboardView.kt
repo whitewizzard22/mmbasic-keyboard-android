@@ -378,6 +378,7 @@ class KeyboardView(context: Context) : View(context) {
             }
             else -> {
                 val code = codeFor(key) ?: return
+                stopRepeat()                   // end any other key's repeat (and its buzz) first
                 press(key, pointer)
                 sendCode(key, code)
                 startRepeat(key, pointer)
@@ -413,9 +414,8 @@ class KeyboardView(context: Context) : View(context) {
                 val code = codeFor(key)
                 if (code == null) { stopRepeat(); return }
                 sendCode(key, code)
-                // Buzz for repeats too: always a full-length buzz (short ones can't be felt),
-                // but at most about 9 a second, so at fast rates it marks every 2nd or 4th repeat.
-                if (android.os.SystemClock.uptimeMillis() - lastBuzz >= 110L) tick()
+                // Once repeating starts, buzz continuously until the key is released
+                if (!repeatBuzzing) startRepeatBuzz()
                 invalidate()
             }
             postDelayed(this, (1000L / repeatRate.coerceIn(1, 100)).coerceAtLeast(10L))
@@ -431,16 +431,17 @@ class KeyboardView(context: Context) : View(context) {
 
     private fun stopRepeat() {
         removeCallbacks(repeatTick)
+        if (repeatBuzzing) { repeatBuzzing = false; vibrator?.cancel() }
         repeatKey = null
         repeatPointer = -1
     }
 
     // ---------------- Settings gear (Ctrl + Del) ----------------
-    // Press: one buzz. Keep holding: a buzz every 250 ms (2nd, 3rd, 4th), and at one
-    // second the 5th buzz is a long one (five times as long) and the settings open.
+    // Press: one buzz. Keep holding: a buzz every 500 ms (2nd, 3rd, 4th), and at two
+    // seconds the 5th buzz is a long one (five times as long) and the settings open.
     // Lifting sooner, or letting go of Ctrl first, does nothing.
 
-    private val GEAR_STEP_MS = 250L
+    private val GEAR_STEP_MS = 500L
     private var gearPointer = -1
     private var gearStep = 0
 
@@ -509,6 +510,24 @@ class KeyboardView(context: Context) : View(context) {
         } else {
             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
+    }
+
+    /** A continuous buzz while a key repeats; stopRepeat() ends it. */
+    private var repeatBuzzing = false
+
+    private fun startRepeatBuzz() {
+        if (!haptics) return
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        val pct = hapticStrength.coerceIn(10, 100)
+        // Loops a 500 ms "on" step for as long as the key is held
+        val effect = if (v.hasAmplitudeControl()) {
+            VibrationEffect.createWaveform(longArrayOf(0, 500), intArrayOf(0, (255 * pct / 100).coerceIn(1, 255)), 1)
+        } else {
+            VibrationEffect.createWaveform(longArrayOf(0, 500), 1)
+        }
+        repeatBuzzing = true
+        play(v, effect)
     }
 
     /** One long buzz (five times a key buzz): settings are opening. */
