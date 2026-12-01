@@ -69,6 +69,11 @@ class MainActivity : Activity() {
         if (hasFocus) goFullScreen()
     }
 
+    override fun onPause() {
+        keyboard.stopHaptics()          // never leave a buzz running in the background
+        super.onPause()
+    }
+
     override fun onDestroy() {
         link.stop()
         wifiCallback?.let {
@@ -151,6 +156,8 @@ class MainActivity : Activity() {
     private fun showSettings() {
         if (settingsOpen) return
         settingsOpen = true
+        // The long buzz has had its moment; make sure nothing keeps vibrating behind the settings
+        main.postDelayed({ keyboard.stopHaptics() }, 400)
         val before = loadSettings()
         SettingsScreen(
             this, before,

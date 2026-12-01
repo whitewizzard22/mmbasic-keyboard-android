@@ -476,12 +476,14 @@ class KeyboardView(context: Context) : View(context) {
         val held = gearPointer >= 0
         gearPointer = -1
         if (held && layer == Layer.CTRL) {
-            // The long buzz replaces the pulsing directly (no separate cancel, which on some
-            // phones arrives late and stops the new buzz), and the settings open a moment
-            // after it starts, so opening them can't cut it short.
-            pulsing = false
-            buzzLong()
-            postDelayed({ onOpenSettings?.invoke() }, 150L)
+            // Stop the pulsing properly first (some devices won't let a new buzz replace a
+            // repeating one), play the long buzz a moment later so a late cancel can't swallow
+            // it, then open the settings once the long buzz is under way.
+            stopPulse()
+            postDelayed({
+                buzzLong()
+                postDelayed({ onOpenSettings?.invoke() }, 150L)
+            }, 60L)
         } else {
             stopPulse()
         }
@@ -496,6 +498,7 @@ class KeyboardView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         cancelGearHold()
         stopRepeat()
+        stopHaptics()
         super.onDetachedFromWindow()
     }
 
@@ -572,6 +575,12 @@ class KeyboardView(context: Context) : View(context) {
 
     private fun stopPulse() {
         if (!pulsing) return
+        pulsing = false
+        vibrator?.cancel()
+    }
+
+    /** Stop every vibration now (settings opening, app going to the background). */
+    fun stopHaptics() {
         pulsing = false
         vibrator?.cancel()
     }
