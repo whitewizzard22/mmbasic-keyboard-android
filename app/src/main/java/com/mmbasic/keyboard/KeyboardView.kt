@@ -363,7 +363,7 @@ class KeyboardView(context: Context) : View(context) {
             pressed.add(key.id)
             gearPointer = pointer
             removeCallbacks(gearHold)
-            startPulse()
+            startPulse(onFraction = 1f, period = 500L)   // a key buzz now, then every 500 ms
             postDelayed(gearHold, GEAR_HOLD_MS)
             return
         }
@@ -439,7 +439,7 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     // ---------------- Settings gear (Ctrl + Del) ----------------
-    // Press and hold: rapid pulsing; at two seconds a long buzz and the settings open.
+    // Press and hold: a buzz now and every 500 ms; at two seconds a long buzz and the settings open.
     // Lifting sooner, or letting go of Ctrl first, does nothing.
 
     private val GEAR_HOLD_MS = 2000L
@@ -508,18 +508,26 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     /**
-     * Rapid pulsing (about 9 a second) while a key repeats or the settings gear is held.
-     * Each pulse is as long as a key buzz, so it can be felt; stopPulse() ends it.
+     * Pulsing while a key repeats (short pulses, rapid) or the settings gear is held
+     * (a full key buzz every 500 ms). stopPulse() ends it.
      */
     private var pulsing = false
 
-    private fun startPulse() {
+    /** A key buzz's length, from the Intensity setting where the motor has no strength control. */
+    private fun buzzMs(v: Vibrator): Long =
+        if (v.hasAmplitudeControl()) 60L else (15 + 55 * hapticStrength.coerceIn(10, 100) / 100).toLong()
+
+    /**
+     * Pulsing until stopPulse(). onFraction: each pulse as a share of a key buzz;
+     * period: from the start of one pulse to the start of the next, or 0 for a fixed 60 ms gap.
+     */
+    private fun startPulse(onFraction: Float = 0.5f, period: Long = 0L) {
         if (!haptics) return
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
         val pct = hapticStrength.coerceIn(10, 100)
-        val on = if (v.hasAmplitudeControl()) 50L else maxOf(45L, (15 + 55 * pct / 100).toLong())
-        val off = 60L
+        val on = (buzzMs(v) * onFraction).toLong().coerceAtLeast(10L)
+        val off = if (period > 0L) (period - on).coerceAtLeast(20L) else 60L
         val effect = if (v.hasAmplitudeControl()) {
             VibrationEffect.createWaveform(longArrayOf(0, on, off), intArrayOf(0, (255 * pct / 100).coerceIn(1, 255), 0), 1)
         } else {
