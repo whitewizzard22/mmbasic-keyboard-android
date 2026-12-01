@@ -347,7 +347,12 @@ class KeyboardView(context: Context) : View(context) {
                 touchDown(e.getPointerId(i), (e.getX(i) - ox) / scale, (e.getY(i) - oy) / scale)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> touchUp(e.getPointerId(e.actionIndex))
-            MotionEvent.ACTION_CANCEL -> { stopRepeat(); cancelGearHold(); holds.clear(); pressed.clear(); pointerKeys.clear() }
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until e.pointerCount) {
+                    touchMove(e.getPointerId(i), (e.getX(i) - ox) / scale, (e.getY(i) - oy) / scale)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> { stopRepeat(); cancelGearHold(); deadPointers.clear(); holds.clear(); pressed.clear(); pointerKeys.clear() }
         }
         invalidate()
         return true
@@ -388,7 +393,29 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     /** Only the finger that pressed a modifier releases it, wherever it lifts. */
+    // ---- sliding off a key ----
+    // A finger that slides off the key it pressed releases that key straight away (and
+    // stops its repeat). That finger then does nothing more until it is lifted, even if
+    // it slides back. Modifiers are not affected: they stay held until their finger lifts.
+
+    private val deadPointers = HashSet<Int>()
+    private val keysById: Map<String, KeyDef> by lazy { Layout.allKeys.associateBy { it.id } }
+
+    private fun touchMove(pointer: Int, x: Float, y: Float) {
+        val id = pointerKeys[pointer] ?: return
+        val f = keysById[id]?.let { look(it) }?.frame
+        val m = Layout.GAP / 2
+        val inside = f != null && x >= f.left - m && x <= f.right + m && y >= f.top - m && y <= f.bottom + m
+        if (inside) return
+        pointerKeys.remove(pointer)
+        pressed.remove(id)
+        deadPointers.add(pointer)
+        if (pointer == repeatPointer) stopRepeat()
+        if (pointer == gearPointer) cancelGearHold()
+    }
+
     private fun touchUp(pointer: Int) {
+        deadPointers.remove(pointer)
         if (pointer == gearPointer) cancelGearHold()          // lifted too soon: nothing happens
         if (pointer == repeatPointer) stopRepeat()
         holds.entries.removeAll { it.value.pointer == pointer }
@@ -448,10 +475,15 @@ class KeyboardView(context: Context) : View(context) {
     private val gearHold = Runnable {
         val held = gearPointer >= 0
         gearPointer = -1
-        stopPulse()
         if (held && layer == Layer.CTRL) {
+            // The long buzz replaces the pulsing directly (no separate cancel, which on some
+            // phones arrives late and stops the new buzz), and the settings open a moment
+            // after it starts, so opening them can't cut it short.
+            pulsing = false
             buzzLong()
-            onOpenSettings?.invoke()
+            postDelayed({ onOpenSettings?.invoke() }, 150L)
+        } else {
+            stopPulse()
         }
     }
 
