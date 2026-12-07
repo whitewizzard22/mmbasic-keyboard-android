@@ -60,6 +60,7 @@ class Look(
     val arrowDeg: Int = -1,              // cursor arrow: 0 right, 90 down, 180 left, 270 up (-1 none)
     val gearIcon: Boolean = false,       // Del while Ctrl is held: the settings gear
     val outline: Boolean = false,        // settings preview: dashed outline on the keys being coloured
+    val ticked: Boolean = false,         // settings preview: solid ring on keys picked to colour together
 )
 
 class Theme(
@@ -243,12 +244,19 @@ class KeyboardView(context: Context) : View(context) {
     var onPreviewTap: ((String, String?) -> Unit)? = null
     /** Return true for the keys to outline (group, own name). Also asked for "panel" and "outside". */
     var previewOutline: ((String, String?) -> Boolean)? = null
+    /** Return true for keys ticked to be coloured together (solid ring). */
+    var previewTicked: ((String, String?) -> Boolean)? = null
 
-    /** Show Shift held, Caps Lock on, or Ctrl held, without anyone touching the keys. */
-    fun setPreviewState(shift: Boolean, capsOn: Boolean, ctrl: Boolean) {
+    /** Show Shift, Ctrl, Sym or Cursor held, or Caps Lock on, without anyone touching the keys. */
+    fun setPreviewState(shift: Boolean, capsOn: Boolean, ctrl: Boolean, sym: Boolean = false, cursor: Boolean = false) {
         holds.clear()
-        if (shift) holds[Mod.SHIFT] = Hold(-1, Side.LEFT)
-        if (ctrl) holds[Mod.CTRL] = Hold(-1, Side.LEFT)
+        if (cursor) {
+            holds[Mod.CURSOR] = Hold(-1, Side.LEFT)       // the Cursor screen
+        } else {
+            if (shift) holds[Mod.SHIFT] = Hold(-1, Side.LEFT)
+            if (ctrl) holds[Mod.CTRL] = Hold(-1, Side.LEFT)
+            if (sym) holds[Mod.SYM] = Hold(-1, Side.LEFT)
+        }
         caps = capsOn
         invalidate()
     }
@@ -415,8 +423,8 @@ class KeyboardView(context: Context) : View(context) {
 
     /** Which colours a key takes: its group, and its own name if it can have colours of its own. */
     fun targetOf(key: KeyDef): Pair<String, String?> = when (val k = key.kind) {
-        is Kind.Letter -> "alpha" to null
-        is Kind.Digit -> "num" to null
+        is Kind.Letter -> "alpha" to "l${k.c}"
+        is Kind.Digit -> "num" to "d${k.c}"
         is Kind.FKey -> "fkey" to "F${k.n}"
         is Kind.Code -> when (k.code) {
             32 -> "space" to null
@@ -433,8 +441,11 @@ class KeyboardView(context: Context) : View(context) {
             Mod.CTRL -> "Ctrl"
             Mod.CURSOR -> "Cursor"
         }
-        is Kind.Panel -> "alpha" to null
+        is Kind.Panel -> "cur" to (PANEL_IDS[key.id] ?: key.id)
     }
+
+    private val PANEL_IDS = mapOf("home" to "Home", "end" to "End", "pgup" to "PgUp", "pgdn" to "PgDn", "tab" to "Tab",
+        "stab" to "STab", "left" to "Left", "up" to "Up", "down" to "Down", "right" to "Right")
 
     /** A pressed key: its colour moved a little towards its legend's. */
     private fun pressedOf(bg: Int, fg: Int) = KeyColours.mix(bg, fg, 0.22f)
@@ -547,10 +558,11 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     // ---------------- Settings gear (Ctrl + Del) ----------------
-    // Press and hold: a buzz now and every 500 ms; at two seconds a long buzz and the settings open.
+    // Press and hold: a buzz now and at 0.5 s; at 1 s (the third pulse) a long buzz and the settings open.
     // Lifting sooner, or letting go of Ctrl first, does nothing.
 
-    private val GEAR_HOLD_MS = 2000L
+    // Just before the third pulse is due, so the pulse is cancelled and the long buzz takes its place
+    private val GEAR_HOLD_MS = 960L
     private var gearPointer = -1
 
     private val gearHold = Runnable {
@@ -770,10 +782,13 @@ class KeyboardView(context: Context) : View(context) {
             val tab = when (key.id) { "tab" -> 1; "stab" -> 2; else -> 0 }
             // The four arrows are drawn as one shape, rotated, so they are identical in size
             val deg = when (key.id) { "right" -> 0; "down" -> 90; "left" -> 180; "up" -> 270; else -> -1 }
-            val pc = colours.pair("alpha", null)
+            val pc = colours.pair("cur", PANEL_IDS[key.id])
+            val pTarget = targetOf(key)
             return Look(cell, if (tab != 0 || deg >= 0) "" else kind.label, size, !isArrow,
                 if (pressed.contains(key.id)) pressedOf(pc[0], pc[1]) else pc[0], pc[1], 1f,
-                r(12f, 12f, 12f, 12f), true, null, true, tabIcon = tab, arrowDeg = deg)
+                r(12f, 12f, 12f, 12f), true, null, true, tabIcon = tab, arrowDeg = deg,
+                outline = previewOutline?.invoke(pTarget.first, pTarget.second) ?: false,
+                ticked = previewTicked?.invoke(pTarget.first, pTarget.second) ?: false)
         }
         if (cursorScreen) {
             if (kind !is Kind.ModKey || kind.mod != Mod.CURSOR || kind.side != holds[Mod.CURSOR]?.side) return null
@@ -783,7 +798,9 @@ class KeyboardView(context: Context) : View(context) {
         val target = targetOf(key)
         val pair = colours.pair(target.first, target.second)
         var bg = pair[0]
-        var fg = pair[1]
+        // While Sym or Ctrl is held, legends can have colours of their own (Settings > Colours)
+        val layerName = when (l) { Layer.SYM -> "sym"; Layer.CTRL -> "ctrl"; else -> null }
+        var fg = colours.legendOn(layerName, target.first, target.second, pair[1])
         var held = false
         var label = ""
         var size = 21f
@@ -810,7 +827,7 @@ class KeyboardView(context: Context) : View(context) {
                 val up = kind.c.uppercaseChar()
                 label = when (l) {
                     Layer.SYM -> (symLetters[kind.c] ?: ' ').toString()
-                    Layer.CTRL -> { if (up == 'C') fg = t.warn; "^$up" }
+                    Layer.CTRL -> "^$up"
                     else -> (if (shifted) up else kind.c).toString()
                 }
             }
@@ -872,8 +889,9 @@ class KeyboardView(context: Context) : View(context) {
 
         if (down && !isEnter && !held) bg = pressedOf(bg, fg)
         val outline = previewOutline?.invoke(target.first, target.second) ?: false
+        val ticked = previewTicked?.invoke(target.first, target.second) ?: false
         return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon,
-            gearIcon = gearIcon, outline = outline)
+            gearIcon = gearIcon, outline = outline, ticked = ticked)
     }
 
     // ---------------- Drawing ----------------
@@ -886,6 +904,7 @@ class KeyboardView(context: Context) : View(context) {
     private val path = Path()
     private val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var ringColor = 0xFFFFFFFF.toInt()
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0xFFF2A93B.toInt() }
 
     /** Dashed outline paint, sized in screen dp whatever the scale. */
     private fun dashPaint(inDesignUnits: Boolean): Paint {
@@ -972,6 +991,12 @@ class KeyboardView(context: Context) : View(context) {
             val g = 3f * resources.displayMetrics.density / scale
             val f = k.frame
             c.drawRoundRect(f.left - g, f.top - g, f.right + g, f.bottom + g, 11f, 11f, dashPaint(true))
+        }
+        if (k.ticked) {
+            val d = resources.displayMetrics.density / scale
+            val f = k.frame
+            tickPaint.strokeWidth = 3f * d
+            c.drawRoundRect(f.left - 3f * d, f.top - 3f * d, f.right + 3f * d, f.bottom + 3f * d, 11f, 11f, tickPaint)
         }
     }
 
