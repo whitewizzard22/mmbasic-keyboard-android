@@ -447,7 +447,7 @@ class SettingsScreen(
         0xFFD93A3F.toInt(), 0xFFF2A93B.toInt(), 0xFF2EA043.toInt(), 0xFF2563EB.toInt(), 0xFF8B5CF6.toInt())
 
     private fun lname(): String? = if (layer == "n") null else layer
-    private fun label(id: String) = KeyColours.labelOf(id, lname())
+    private fun keyLabel(id: String) = KeyColours.labelOf(id, lname())
     private fun hasSel() = selGroup != null || selIds != null
     private fun clearSel() { selGroup = null; selIds = null; tapped = null }
     private fun layerName() = if (layer == "sym") "Sym" else "Ctrl"
@@ -677,11 +677,11 @@ class SettingsScreen(
             val sg = selGroup
             val si = selIds
             if (t != null && sg != null && KeyColours.groupOf(t) == sg) {
-                side.addView(smallButton("Give ${label(t)} its own " + (if (layer == "n") "colour" else "legend colour"), accent = true) {
+                side.addView(smallButton("Give ${keyLabel(t)} its own " + (if (layer == "n") "colour" else "legend colour"), accent = true) {
                     makeOwn(listOf(t))
                 }, lp(MATCH, dpi(34), top = 8))
             } else if (t != null && si != null && si.size > 1 && t in si) {
-                side.addView(smallButton("Edit just ${label(t)}", accent = true) {
+                side.addView(smallButton("Edit just ${keyLabel(t)}", accent = true) {
                     selIds = listOf(t); render()
                 }, lp(MATCH, dpi(34), top = 8))
             }
@@ -794,7 +794,7 @@ class SettingsScreen(
                 val own = kc.layerGroups[layer]?.get(g)
                 val keys = KeyColours.keysOf(g)
                 left.addView(listRow(groupNames.getValue(g), if (own != null) "Own legend colour" else "Same as Normal",
-                    kc[g + "K"], own ?: kc[g + "L"], label(keys[0]) + label(keys[1])) {
+                    kc[g + "K"], own ?: kc[g + "L"], keyLabel(keys[0]) + keyLabel(keys[1])) {
                     selGroup = g; selIds = null; part = 1; tapped = null; render()
                 }, lp(MATCH, WRAP, top = topGap()))
                 singleRows(left, g)
@@ -842,7 +842,7 @@ class SettingsScreen(
     }
 
     private fun singleRow(ids: List<String>, bg: Int, fg: Int): View {
-        val names = ids.joinToString(" ") { label(it) }
+        val names = ids.joinToString(" ") { keyLabel(it) }
         val outer = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -854,7 +854,7 @@ class SettingsScreen(
             setOnClickListener { selGroup = null; selIds = ids; part = if (layer == "n") 0 else 1; tapped = null; render() }
         }
         outer.addView(row, LinearLayout.LayoutParams(0, MATCH, 1f))
-        row.addView(swatch(bg, fg, label(ids[0]) + (if (ids.size > 1) "…" else ""), 40))
+        row.addView(swatch(bg, fg, keyLabel(ids[0]) + (if (ids.size > 1) "…" else ""), 40))
         row.addView(text(if (ids.size == 1 && layer == "n") KeyColours.nameOf(ids[0]) else names, 12f, c.text, bold = true).apply {
             setPadding(dpi(8), 0, dpi(4), 0); isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -910,7 +910,7 @@ class SettingsScreen(
                 contentDescription = KeyColours.nameOf(id) + (if (on) ", picked" else "")
                 setOnClickListener { if (id in picked) picked.remove(id) else picked.add(id); render() }
             }
-            val lab = label(id)
+            val lab = keyLabel(id)
             cell.addView(text(lab, if (lab.length > 4) 10f else 13f, legendOf(g, id), bold = true).apply {
                 gravity = Gravity.CENTER; isSingleLine = true
             }, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -960,7 +960,7 @@ class SettingsScreen(
         val title: String
         val sub: String
         if (ids != null) {
-            val names = ids.joinToString(" ") { label(it) }
+            val names = ids.joinToString(" ") { keyLabel(it) }
             title = when {
                 ids.size > 1 -> "${ids.size} keys: $names"
                 layer == "n" -> KeyColours.nameOf(ids[0])
