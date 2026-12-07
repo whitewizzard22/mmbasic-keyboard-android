@@ -3,6 +3,7 @@ package com.mmbasic.keyboard
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -58,6 +59,7 @@ class Look(
     val tabIcon: Int = 0,                // 1 = Tab (Tab ->|), 2 = Shift-Tab (|<- shift Tab)
     val arrowDeg: Int = -1,              // cursor arrow: 0 right, 90 down, 180 left, 270 up (-1 none)
     val gearIcon: Boolean = false,       // Del while Ctrl is held: the settings gear
+    val outline: Boolean = false,        // settings preview: dashed outline on the keys being coloured
 )
 
 class Theme(
@@ -227,6 +229,29 @@ class KeyboardView(context: Context) : View(context) {
 
     var theme: Theme = Theme.DARK
         set(v) { field = v; invalidate() }
+    /** The key colours for the current style (Settings > Colours). */
+    var colours: KeyColours = KeyColours.defaults(true)
+        set(v) { field = v; invalidate() }
+    /** Border around the panel, in dp (smaller in the settings preview). */
+    var borderDp = Layout.BORDER_DP
+
+    // ---- preview mode (Settings > Colours): a touch picks a colour instead of typing ----
+    var previewMode = false
+    /** Full-size preview: tapping Shift, Ctrl or Caps shows their held / lit colours. */
+    var previewToggles = false
+    /** Called with the tapped key's colour group and, if it can have its own colours, its name. */
+    var onPreviewTap: ((String, String?) -> Unit)? = null
+    /** Return true for the keys to outline (group, own name). Also asked for "panel" and "outside". */
+    var previewOutline: ((String, String?) -> Boolean)? = null
+
+    /** Show Shift held, Caps Lock on, or Ctrl held, without anyone touching the keys. */
+    fun setPreviewState(shift: Boolean, capsOn: Boolean, ctrl: Boolean) {
+        holds.clear()
+        if (shift) holds[Mod.SHIFT] = Hold(-1, Side.LEFT)
+        if (ctrl) holds[Mod.CTRL] = Hold(-1, Side.LEFT)
+        caps = capsOn
+        invalidate()
+    }
     var haptics = true
     var hapticStrength = 70          // 10..100 %
     var repeatDelayMs = 500L         // hold this long before a key starts repeating
@@ -283,7 +308,7 @@ class KeyboardView(context: Context) : View(context) {
     private var borderU = 10f      // the border's width in design units
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        val m = Layout.BORDER_DP * resources.displayMetrics.density
+        val m = borderDp * resources.displayMetrics.density
         val p = Layout.panelRect
         val byHeight = (h - 2 * m) / p.height()
         val byWidth = (w - 2 * m) / p.width()
@@ -306,7 +331,7 @@ class KeyboardView(context: Context) : View(context) {
         borderU = m / scale
         widenEdgeKeys((panelRight - panelLeft) - Layout.panelRect.width())
         // Ask Android not to treat swipes near the side edges as "back" (Android 10+)
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29 && !previewMode) {
             val edge = (48 * resources.displayMetrics.density).roundToInt()
             val top = (h * 0.2f).roundToInt()
             systemGestureExclusionRects = listOf(Rect(0, top, edge, h), Rect(w - edge, top, w, h))
@@ -341,6 +366,7 @@ class KeyboardView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (previewMode) { previewTouch(e); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = e.actionIndex
@@ -357,6 +383,61 @@ class KeyboardView(context: Context) : View(context) {
         invalidate()
         return true
     }
+
+    /** Preview mode: report what was tapped, so Settings can open its colours. */
+    private fun previewTouch(e: MotionEvent) {
+        if (e.actionMasked != MotionEvent.ACTION_DOWN) return
+        val x = (e.x - ox) / scale
+        val y = (e.y - oy) / scale
+        val key = hitTest(x, y)
+        if (key == null) {
+            val p = Layout.panelRect
+            val inPanel = x >= panelLeft && x <= panelRight && y >= p.top && y <= p.bottom
+            onPreviewTap?.invoke(if (inPanel) "panel" else "outside", null)
+        } else {
+            if (previewToggles) {
+                val k = key.kind
+                when {
+                    k is Kind.ModKey && k.mod == Mod.SHIFT -> toggleHold(Mod.SHIFT)
+                    k is Kind.ModKey && k.mod == Mod.CTRL -> toggleHold(Mod.CTRL)
+                    k is Kind.Caps -> caps = !caps
+                }
+            }
+            val target = targetOf(key)
+            onPreviewTap?.invoke(target.first, target.second)
+        }
+        invalidate()
+    }
+
+    private fun toggleHold(m: Mod) {
+        if (holds.remove(m) == null) holds[m] = Hold(-1, Side.LEFT)
+    }
+
+    /** Which colours a key takes: its group, and its own name if it can have colours of its own. */
+    fun targetOf(key: KeyDef): Pair<String, String?> = when (val k = key.kind) {
+        is Kind.Letter -> "alpha" to null
+        is Kind.Digit -> "num" to null
+        is Kind.FKey -> "fkey" to "F${k.n}"
+        is Kind.Code -> when (k.code) {
+            32 -> "space" to null
+            27 -> "mod" to "Esc"
+            8 -> "mod" to "Bksp"
+            127 -> "mod" to (if (layer == Layer.CTRL) "Set" else "Del")
+            else -> "mod" to null
+        }
+        is Kind.Enter -> "enter" to null
+        Kind.Caps -> "mod" to "Caps"
+        is Kind.ModKey -> "mod" to when (k.mod) {
+            Mod.SHIFT -> "Shift"
+            Mod.SYM -> "Sym"
+            Mod.CTRL -> "Ctrl"
+            Mod.CURSOR -> "Cursor"
+        }
+        is Kind.Panel -> "alpha" to null
+    }
+
+    /** A pressed key: its colour moved a little towards its legend's. */
+    private fun pressedOf(bg: Int, fg: Int) = KeyColours.mix(bg, fg, 0.22f)
 
     private fun touchDown(pointer: Int, x: Float, y: Float) {
         val key = hitTest(x, y) ?: return
@@ -689,8 +770,9 @@ class KeyboardView(context: Context) : View(context) {
             val tab = when (key.id) { "tab" -> 1; "stab" -> 2; else -> 0 }
             // The four arrows are drawn as one shape, rotated, so they are identical in size
             val deg = when (key.id) { "right" -> 0; "down" -> 90; "left" -> 180; "up" -> 270; else -> -1 }
+            val pc = colours.pair("alpha", null)
             return Look(cell, if (tab != 0 || deg >= 0) "" else kind.label, size, !isArrow,
-                if (pressed.contains(key.id)) t.pressed else t.key, t.keyText, 1f,
+                if (pressed.contains(key.id)) pressedOf(pc[0], pc[1]) else pc[0], pc[1], 1f,
                 r(12f, 12f, 12f, 12f), true, null, true, tabIcon = tab, arrowDeg = deg)
         }
         if (cursorScreen) {
@@ -698,8 +780,11 @@ class KeyboardView(context: Context) : View(context) {
         }
 
         var frame = cell
-        var bg = t.key
-        var fg = t.keyText
+        val target = targetOf(key)
+        val pair = colours.pair(target.first, target.second)
+        var bg = pair[0]
+        var fg = pair[1]
+        var held = false
         var label = ""
         var size = 21f
         var dim = false
@@ -735,11 +820,10 @@ class KeyboardView(context: Context) : View(context) {
                 else -> kind.c.toString()
             }
             is Kind.FKey -> {
-                bg = t.fn; size = 13f
+                size = 13f
                 label = (if (l == Layer.CTRL) "^F" else "F") + kind.n
             }
             is Kind.Code -> {
-                bg = if (kind.code == 32) t.key else t.fn
                 size = 14f; label = kind.label
                 if (kind.code == 8) { shrinkToModHeight(); label = ""; bkspIcon = true; iconFilled = down }
                 if (l == Layer.CTRL) {
@@ -748,8 +832,8 @@ class KeyboardView(context: Context) : View(context) {
                 }
             }
             is Kind.Enter -> {
-                bg = if (down) t.enterPressed else t.enter
-                fg = 0xFFFFFFFF.toInt(); size = 14f
+                if (down) bg = KeyColours.mix(bg, 0xFFFFFFFF.toInt(), 0.15f)
+                size = 14f
                 // Enter is drawn (and touched) as ONE tall key spanning the ASD and ZXC rows.
                 // Two halves each had a shadow, which showed through the lower half when the
                 // key was dimmed on the Ctrl screen and made it a darker blue.
@@ -759,14 +843,14 @@ class KeyboardView(context: Context) : View(context) {
                 if (l == Layer.CTRL) { dim = true; enabled = false }
             }
             is Kind.Caps -> {
-                bg = t.mod; fg = t.modText; size = 14f; label = "Caps"
-                // Caps Lock light: a brighter green than the connection dot
-                dot = if (caps) (if (t === Theme.DARK) 0xFF56D364.toInt() else 0xFF2EA043.toInt()) else t.dotOff
+                size = 14f; label = "Caps"
+                // Caps Lock light: its on and off colours are set in Settings > Colours
+                dot = if (caps) colours["capsK"] else colours["capsL"]
                 shrinkToModHeight()
                 if (l != Layer.NORMAL) { dim = true; enabled = false }      // inactive while a modifier is held
             }
             is Kind.ModKey -> {
-                bg = t.mod; fg = t.modText; size = 14f
+                size = 14f
                 label = when (kind.mod) {
                     Mod.SHIFT -> ""                 // drawn as an arrow instead
                     Mod.SYM -> "Sym"
@@ -777,7 +861,7 @@ class KeyboardView(context: Context) : View(context) {
                 val h = holds[kind.mod]
                 if (kind.mod == Mod.SHIFT) { shiftIcon = true; iconFilled = h != null }
                 if (h != null) {
-                    bg = t.accent; fg = t.accentText
+                    bg = colours["hiK"]; fg = colours["hiL"]; held = true
                     if (h.side != kind.side) { dim = true; enabled = false }  // the other one: dimmed orange
                 } else if (l != Layer.NORMAL && l != Layer.CURSOR) {
                     dim = true; enabled = false                              // other modifiers locked out
@@ -786,8 +870,10 @@ class KeyboardView(context: Context) : View(context) {
             is Kind.Panel -> return null
         }
 
-        if (down && !isEnter && bg != t.accent) bg = t.pressed
-        return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon, gearIcon = gearIcon)
+        if (down && !isEnter && !held) bg = pressedOf(bg, fg)
+        val outline = previewOutline?.invoke(target.first, target.second) ?: false
+        return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon,
+            gearIcon = gearIcon, outline = outline)
     }
 
     // ---------------- Drawing ----------------
@@ -798,18 +884,43 @@ class KeyboardView(context: Context) : View(context) {
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val boldFace = Typeface.create("sans-serif", Typeface.BOLD)
     private val path = Path()
+    private val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var ringColor = 0xFFFFFFFF.toInt()
+
+    /** Dashed outline paint, sized in screen dp whatever the scale. */
+    private fun dashPaint(inDesignUnits: Boolean): Paint {
+        val d = resources.displayMetrics.density
+        val u = if (inDesignUnits) d / scale else d
+        dash.strokeWidth = 2f * u
+        dash.pathEffect = DashPathEffect(floatArrayOf(5f * u, 3.5f * u), 0f)
+        dash.color = ringColor
+        return dash
+    }
 
     override fun onDraw(canvas: Canvas) {
         val t = theme
-        canvas.drawColor(t.outside)
+        val panelColour = colours["panel"]
+        canvas.drawColor(colours["outside"])
+        // Outlines in the settings preview: dark on a light keyboard, white on a dark one
+        ringColor = if (KeyColours.luminance(panelColour) > 0.35) 0xFF111418.toInt() else 0xFFFFFFFF.toInt()
+        if (previewOutline?.invoke("outside", null) == true) {
+            ringColor = if (KeyColours.luminance(colours["outside"]) > 0.35) 0xFF111418.toInt() else 0xFFFFFFFF.toInt()
+            val inset = 2f * resources.displayMetrics.density
+            canvas.drawRect(inset, inset, width - inset, height - inset, dashPaint(false))
+            ringColor = if (KeyColours.luminance(panelColour) > 0.35) 0xFF111418.toInt() else 0xFFFFFFFF.toInt()
+        }
         canvas.save()
         canvas.translate(ox, oy)
         canvas.scale(scale, scale)
 
         // The keyboard's own rounded panel, in its background colour
-        fill.color = t.bg
+        fill.color = panelColour
         val p = Layout.panelRect
         canvas.drawRoundRect(panelLeft, p.top, panelRight, p.bottom, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, fill)
+        if (previewOutline?.invoke("panel", null) == true) {
+            val i = 6f * resources.displayMetrics.density / scale
+            canvas.drawRoundRect(panelLeft + i, p.top + i, panelRight - i, p.bottom - i, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, dashPaint(true))
+        }
         drawDot(canvas, t)
         for (key in Layout.allKeys) {
             val kl = look(key) ?: continue
@@ -856,6 +967,11 @@ class KeyboardView(context: Context) : View(context) {
         k.capsDot?.let { dot ->
             fill.color = alpha(dot, k.opacity)
             c.drawCircle(k.frame.right - 11f, k.frame.top + 10f, 4f, fill)
+        }
+        if (k.outline) {
+            val g = 3f * resources.displayMetrics.density / scale
+            val f = k.frame
+            c.drawRoundRect(f.left - g, f.top - g, f.right + g, f.bottom + g, 11f, 11f, dashPaint(true))
         }
     }
 

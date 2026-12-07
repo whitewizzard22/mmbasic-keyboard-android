@@ -143,10 +143,13 @@ class MainActivity : Activity() {
         intensity = prefs.getInt("intensity", 70),
         repeatDelay = prefs.getInt("repeatDelay", 500),
         repeatRate = prefs.getInt("repeatRate", 20),
+        colLight = KeyColours.decode(prefs.getString("coloursLight", null), dark = false),
+        colDark = KeyColours.decode(prefs.getString("coloursDark", null), dark = true),
     )
 
     private fun applyToKeyboard(s: Settings) {
         keyboard.theme = if (s.dark) Theme.DARK else Theme.LIGHT
+        keyboard.colours = if (s.dark) s.colDark else s.colLight
         keyboard.haptics = s.vibrate
         keyboard.hapticStrength = s.intensity
         keyboard.repeatDelayMs = s.repeatDelay.toLong()
@@ -171,6 +174,8 @@ class MainActivity : Activity() {
                     .putInt("intensity", s.intensity)
                     .putInt("repeatDelay", s.repeatDelay)
                     .putInt("repeatRate", s.repeatRate)
+                    .putString("coloursLight", s.colLight.encode())
+                    .putString("coloursDark", s.colDark.encode())
                     .apply()
                 applyToKeyboard(s)
                 if (s.host != before.host || s.port != before.port) link.update(s.host, s.port)
