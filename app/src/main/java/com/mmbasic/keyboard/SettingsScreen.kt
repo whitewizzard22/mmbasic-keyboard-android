@@ -418,7 +418,9 @@ class SettingsScreen(
     )
 
     /** The groups whose legends change on each layer. */
-    private val layerGroupIds = mapOf("sym" to listOf("num", "alpha"), "ctrl" to listOf("fkey", "num", "alpha", "mod"))
+    private val layerGroupIds = listOf("fkey", "num", "alpha", "mod", "enter", "space").let { mapOf("sym" to it, "ctrl" to it) }
+    /** A group's name, including Enter and Space bar (which have no single keys). */
+    private fun groupTitle(g: String) = groupNames[g] ?: slots.firstOrNull { it.id == g }?.name ?: g
     private val groupNames = mapOf("fkey" to "Function keys", "num" to "Number keys", "alpha" to "Letter keys",
         "mod" to "Modifier keys", "cur" to "Cursor keys")
     private val quickPicks = mapOf(
@@ -799,14 +801,14 @@ class SettingsScreen(
                     ownKey && ownLegend -> "Own key and legend colours"
                     ownKey -> "Own key colour"
                     ownLegend -> "Own legend colour"
-                    g == "mod" -> "Same as Normal · Del shows as the Settings cog"
+                    g == "mod" && layer == "ctrl" -> "Same as Normal · Del shows as the Settings cog"
                     else -> "Same as Normal"
                 }
-                left.addView(listRow(groupNames.getValue(g), sub, getGroupOn(g, 0), getGroupOn(g, 1),
-                    if (g == "mod") "Aa" else keyLabel(keys[0]) + keyLabel(keys[1])) {
+                left.addView(listRow(groupTitle(g), sub, getGroupOn(g, 0), getGroupOn(g, 1),
+                    if (g == "mod" || keys.size < 2) "Aa" else keyLabel(keys[0]) + keyLabel(keys[1])) {
                     selGroup = g; selIds = null; part = 0; tapped = null; render()
                 }, lp(MATCH, WRAP, top = topGap()))
-                singleRows(left, g)
+                if (keys.isNotEmpty()) singleRows(left, g)
             }
         }
     }
@@ -901,7 +903,7 @@ class SettingsScreen(
 
     private fun keyPicker(left: LinearLayout) {
         val g = adding ?: return
-        left.addView(editorHeader("Pick " + groupNames.getValue(g).lowercase() + (if (layer == "n") "" else " · ${layerName()} legends"), null) {
+        left.addView(editorHeader("Pick " + groupTitle(g).lowercase() + (if (layer == "n") "" else " · ${layerName()}"), null) {
             adding = null; picked.clear(); render()
         })
         val ids = KeyColours.keysOf(g)
@@ -983,7 +985,7 @@ class SettingsScreen(
             sub = (if (layer == "n") "Own colours · " else "Own ${layerName()} colours · ") + groupNames.getValue(KeyColours.groupOf(ids[0]))
         } else {
             val gg = g ?: return
-            title = if (layer == "n") (slot?.name ?: gg) else groupNames.getValue(gg) + " · ${layerName()} legends"
+            title = if (layer == "n") (slot?.name ?: gg) else groupTitle(gg) + " · ${layerName()}"
             sub = if (layer == "n") (slot?.sub ?: "") else "${layerName()} colours for the whole group"
         }
         left.addView(editorHeader(title, sub) { clearSel(); render() })

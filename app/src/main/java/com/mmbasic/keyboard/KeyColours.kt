@@ -87,6 +87,9 @@ class KeyColours(
 
         fun keysOf(group: String): List<String> = GROUP_KEYS[group] ?: emptyList()
 
+        /** Groups that can have their own colours on the Sym and Ctrl layers. */
+        private val LAYER_GROUPS = setOf("fkey", "num", "alpha", "mod", "cur", "enter", "space")
+
         fun groupOf(id: String): String {
             for ((g, ids) in GROUP_KEYS) if (id in ids) return g
             return "mod"
@@ -181,7 +184,7 @@ class KeyColours(
             for (e in s.split(",")) {
                 if (e.isEmpty()) continue
                 val kv = e.split("=")
-                if (kv.size != 2 || !(isKey(kv[0]) || kv[0] in GROUP_KEYS.keys)) continue
+                if (kv.size != 2 || !(isKey(kv[0]) || kv[0] in LAYER_GROUPS)) continue
                 val v = kv[1].split("/")
                 into[kv[0]] = if (v.size == 2) intArrayOf(v[0].toLong(16).toInt(), v[1].toLong(16).toInt())
                     else intArrayOf(0, v[0].toLong(16).toInt())
