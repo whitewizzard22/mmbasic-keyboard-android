@@ -430,7 +430,7 @@ class KeyboardView(context: Context) : View(context) {
             32 -> "space" to null
             27 -> "mod" to "Esc"
             8 -> "mod" to "Bksp"
-            127 -> "mod" to (if (layer == Layer.CTRL) "Set" else "Del")
+            127 -> "mod" to "Del"            // with Ctrl held this is the settings cog (Ctrl layer colours)
             else -> "mod" to null
         }
         is Kind.Enter -> "enter" to null
@@ -797,9 +797,9 @@ class KeyboardView(context: Context) : View(context) {
         var frame = cell
         val target = targetOf(key)
         val pair = colours.pair(target.first, target.second)
-        var bg = pair[0]
-        // While Sym or Ctrl is held, legends can have colours of their own (Settings > Colours)
+        // While Sym or Ctrl is held, keys and legends can have colours of their own (Settings > Look)
         val layerName = when (l) { Layer.SYM -> "sym"; Layer.CTRL -> "ctrl"; else -> null }
+        var bg = colours.keyOn(layerName, target.first, target.second, pair[0])
         var fg = colours.legendOn(layerName, target.first, target.second, pair[1])
         var held = false
         var label = ""

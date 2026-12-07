@@ -9,26 +9,27 @@ package com.mmbasic.keyboard
  *   space, hi (held key)                   <name>K = key, <name>L = legend
  *   caps (Caps Lock light)                 capsK = on, capsL = off
  * singles: keys with colours of their own, by key name -> [key colour, legend colour]:
- *   F1..F12; d1..d0 (number keys); la..lz (letter keys); Esc, Bksp, Del, Set (the settings
- *   cog shown in place of Del while Ctrl is held), Shift, Caps, Ctrl, Cursor, Sym; and the
+ *   F1..F12; d1..d0 (number keys); la..lz (letter keys); Esc, Bksp, Del, Shift, Caps, Ctrl,
+ *   Cursor, Sym; and the
  *   Cursor-screen keys Home, End, PgUp, PgDn, Tab, STab, Left, Up, Down, Right.
  *   Left and right Shift, Ctrl, Sym and Cursor share one entry.
- * layerGroups / layerSingles: legend colours used while Sym ("sym") or Ctrl ("ctrl") is held,
- *   for a whole group or for single keys. Anything not set there uses the normal legend colour.
+ * layerGroups / layerSingles: colours used while Sym ("sym") or Ctrl ("ctrl") is held, for a whole
+ *   group or for single keys, as [key colour, legend colour]. 0 means "same as Normal" for that part;
+ *   anything not set uses the normal colours. The settings cog is Del on the Ctrl layer.
  */
 class KeyColours(
     val base: HashMap<String, Int>,
     val singles: LinkedHashMap<String, IntArray>,
-    val layerGroups: HashMap<String, HashMap<String, Int>>,
-    val layerSingles: HashMap<String, LinkedHashMap<String, Int>>,
+    val layerGroups: HashMap<String, HashMap<String, IntArray>>,
+    val layerSingles: HashMap<String, LinkedHashMap<String, IntArray>>,
 ) {
     fun copy(): KeyColours {
         val s = LinkedHashMap<String, IntArray>()
         for ((k, v) in singles) s[k] = v.clone()
-        val lg = HashMap<String, HashMap<String, Int>>()
-        for ((k, v) in layerGroups) lg[k] = HashMap(v)
-        val ls = HashMap<String, LinkedHashMap<String, Int>>()
-        for ((k, v) in layerSingles) ls[k] = LinkedHashMap(v)
+        val lg = HashMap<String, HashMap<String, IntArray>>()
+        for ((k, v) in layerGroups) { val m = HashMap<String, IntArray>(); for ((a, b) in v) m[a] = b.clone(); lg[k] = m }
+        val ls = HashMap<String, LinkedHashMap<String, IntArray>>()
+        for ((k, v) in layerSingles) { val m = LinkedHashMap<String, IntArray>(); for ((a, b) in v) m[a] = b.clone(); ls[k] = m }
         return KeyColours(HashMap(base), s, lg, ls)
     }
 
@@ -36,18 +37,20 @@ class KeyColours(
 
     /** Key and legend colours for a key in [group]; [single] is its own name, if it can have one. */
     fun pair(group: String, single: String?): IntArray {
-        if (single != null) {
-            singles[single]?.let { return it }
-            if (single == "Set") singles["Del"]?.let { return it }   // the cog follows Del
-        }
+        if (single != null) singles[single]?.let { return it }
         return intArrayOf(get(group + "K"), get(group + "L"))
     }
 
     /** The legend colour while a layer is showing ("sym", "ctrl", or null for normal). */
-    fun legendOn(layer: String?, group: String, single: String?, normal: Int): Int {
+    fun legendOn(layer: String?, group: String, single: String?, normal: Int): Int = onLayer(layer, group, single, 1, normal)
+
+    /** The key colour while a layer is showing ("sym", "ctrl", or null for normal). */
+    fun keyOn(layer: String?, group: String, single: String?, normal: Int): Int = onLayer(layer, group, single, 0, normal)
+
+    private fun onLayer(layer: String?, group: String, single: String?, part: Int, normal: Int): Int {
         if (layer == null) return normal
-        if (single != null) layerSingles[layer]?.get(single)?.let { return it }
-        layerGroups[layer]?.get(group)?.let { return it }
+        if (single != null) layerSingles[layer]?.get(single)?.let { if (it[part] != 0) return it[part] }
+        layerGroups[layer]?.get(group)?.let { if (it[part] != 0) return it[part] }
         return normal
     }
 
@@ -61,7 +64,7 @@ class KeyColours(
         for ((chars, colour) in types) {
             for (id in NKEYS + AKEYS) {
                 val sym = labelOf(id, "sym")
-                if (sym.isNotEmpty() && chars.contains(sym)) m[id] = colour
+                if (sym.isNotEmpty() && chars.contains(sym)) m[id] = intArrayOf(m[id]?.get(0) ?: 0, colour)
             }
         }
     }
@@ -70,7 +73,7 @@ class KeyColours(
     fun encode(): String {
         val a = base.entries.sortedBy { it.key }.joinToString(",") { it.key + "=" + hex(it.value) }
         val b = singles.entries.joinToString(",") { it.key + "=" + hex(it.value[0]) + "/" + hex(it.value[1]) }
-        fun enc(m: Map<String, Int>?) = (m ?: emptyMap()).entries.joinToString(",") { it.key + "=" + hex(it.value) }
+        fun enc(m: Map<String, IntArray>?) = (m ?: emptyMap()).entries.joinToString(",") { it.key + "=" + hex(it.value[0]) + "/" + hex(it.value[1]) }
         return listOf(a, b, enc(layerGroups["sym"]), enc(layerSingles["sym"]), enc(layerGroups["ctrl"]), enc(layerSingles["ctrl"])).joinToString("|")
     }
 
@@ -78,7 +81,7 @@ class KeyColours(
         val FKEYS: List<String> = (1..12).map { "F$it" }
         val NKEYS: List<String> = "1234567890".map { "d$it" }
         val AKEYS: List<String> = "qwertyuiopasdfghjklzxcvbnm".map { "l$it" }
-        val MKEYS: List<String> = listOf("Esc", "Bksp", "Del", "Set", "Shift", "Caps", "Ctrl", "Cursor", "Sym")
+        val MKEYS: List<String> = listOf("Esc", "Bksp", "Del", "Shift", "Caps", "Ctrl", "Cursor", "Sym")
         val CKEYS: List<String> = listOf("Home", "End", "PgUp", "PgDn", "Tab", "STab", "Left", "Up", "Down", "Right")
         private val GROUP_KEYS = mapOf("fkey" to FKEYS, "num" to NKEYS, "alpha" to AKEYS, "mod" to MKEYS, "cur" to CKEYS)
 
@@ -98,7 +101,7 @@ class KeyColours(
             '1' to "!", '2' to "@", '3' to "#", '4' to "\$", '5' to "%", '6' to "^", '7' to "&", '8' to "*", '9' to "(", '0' to ")",
         )
         private val NAMES = mapOf(
-            "Set" to "Settings", "Bksp" to "Bksp", "PgUp" to "Pg Up", "PgDn" to "Pg Dn", "STab" to "Shift-Tab",
+            "Bksp" to "Bksp", "PgUp" to "Pg Up", "PgDn" to "Pg Dn", "STab" to "Shift-Tab",
             "Left" to "←", "Up" to "↑", "Down" to "↓", "Right" to "→",
         )
 
@@ -113,12 +116,12 @@ class KeyColours(
                 return when (layer) { "sym" -> SYM_LETTERS[c] ?: ""; "ctrl" -> "^" + c.uppercaseChar(); else -> c.toString() }
             }
             if (id in FKEYS) return if (layer == "ctrl") "^$id" else id
+            if (id == "Del" && layer == "ctrl") return "Settings"         // Del shows the settings cog
             return NAMES[id] ?: id
         }
 
         /** A key's name for a heading. */
         fun nameOf(id: String): String = when (id) {
-            "Set" -> "Settings key (cog)"
             "Bksp" -> "Backspace"
             "Shift", "Ctrl", "Sym", "Cursor" -> "$id (both)"
             else -> labelOf(id, null)
@@ -161,23 +164,27 @@ class KeyColours(
                 b["capsK"] = rgb("2EA043"); b["capsL"] = rgb("7F8894")
                 for (id in listOf("Esc", "Bksp", "Del")) singles[id] = intArrayOf(rgb("E9ECF0"), rgb("111418"))
             }
-            val lg = HashMap<String, HashMap<String, Int>>()
+            val lg = HashMap<String, HashMap<String, IntArray>>()
             lg["sym"] = HashMap(); lg["ctrl"] = HashMap()
-            val ls = HashMap<String, LinkedHashMap<String, Int>>()
+            val ls = HashMap<String, LinkedHashMap<String, IntArray>>()
             ls["sym"] = LinkedHashMap()
             // ^C (stop the running program) has always been red
-            ls["ctrl"] = linkedMapOf("lc" to (if (dark) rgb("FF8A80") else rgb("B42318")))
+            ls["ctrl"] = linkedMapOf("lc" to intArrayOf(0, if (dark) rgb("FF8A80") else rgb("B42318")))
             return KeyColours(b, singles, lg, ls)
         }
 
         private fun isKey(id: String) = GROUP_KEYS.values.any { id in it }
 
-        private fun readMap(s: String, into: MutableMap<String, Int>) {
+        /** "id=KEY/LEGEND,..." (3.10), or "id=LEGEND,..." as 3.9 saved it. */
+        private fun readMap(s: String, into: MutableMap<String, IntArray>) {
             into.clear()
             for (e in s.split(",")) {
                 if (e.isEmpty()) continue
                 val kv = e.split("=")
-                if (kv.size == 2 && isKey(kv[0]) || kv.size == 2 && kv[0] in GROUP_KEYS.keys) into[kv[0]] = kv[1].toLong(16).toInt()
+                if (kv.size != 2 || !(isKey(kv[0]) || kv[0] in GROUP_KEYS.keys)) continue
+                val v = kv[1].split("/")
+                into[kv[0]] = if (v.size == 2) intArrayOf(v[0].toLong(16).toInt(), v[1].toLong(16).toInt())
+                    else intArrayOf(0, v[0].toLong(16).toInt())
             }
         }
 
@@ -191,6 +198,7 @@ class KeyColours(
                     val kv = e.split("=")
                     if (kv.size == 2 && d.base.containsKey(kv[0])) d.base[kv[0]] = kv[1].toLong(16).toInt()
                 }
+                var oldCog: IntArray? = null     // 3.8 / 3.9 kept the settings cog as "Set"
                 if (parts.size > 1) {
                     d.singles.clear()
                     for (e in parts[1].split(",")) {
@@ -198,7 +206,9 @@ class KeyColours(
                         val kv = e.split("=")
                         if (kv.size != 2) continue
                         val v = kv[1].split("/")
-                        if (v.size == 2 && isKey(kv[0])) d.singles[kv[0]] = intArrayOf(v[0].toLong(16).toInt(), v[1].toLong(16).toInt())
+                        if (v.size != 2) continue
+                        val pair = intArrayOf(v[0].toLong(16).toInt(), v[1].toLong(16).toInt())
+                        if (kv[0] == "Set") oldCog = pair else if (isKey(kv[0])) d.singles[kv[0]] = pair
                     }
                 }
                 if (parts.size >= 6) {
@@ -207,6 +217,7 @@ class KeyColours(
                     readMap(parts[4], d.layerGroups.getValue("ctrl"))
                     readMap(parts[5], d.layerSingles.getValue("ctrl"))
                 }
+                oldCog?.let { cog -> d.layerSingles.getValue("ctrl").getOrPut("Del") { cog } }
                 d
             } catch (e: Exception) {
                 defaults(dark)

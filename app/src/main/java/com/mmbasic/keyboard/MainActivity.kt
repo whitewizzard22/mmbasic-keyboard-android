@@ -2,6 +2,7 @@ package com.mmbasic.keyboard
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -67,6 +68,12 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) goFullScreen()
+    }
+
+    /** Android switched between light and dark: follow it (the link to the Pico is not disturbed). */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyToKeyboard(loadSettings())
     }
 
     override fun onPause() {
@@ -137,8 +144,8 @@ class MainActivity : Activity() {
     private fun loadSettings() = Settings(
         host = prefs.getString("host", "192.168.4.1") ?: "192.168.4.1",
         port = prefs.getInt("port", 5000),
-        // older versions stored "light"; Dark Style is its opposite
-        dark = prefs.getBoolean("dark", !prefs.getBoolean("light", false)),
+        // Light or dark follows Android's own dark-mode setting
+        dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
         vibrate = prefs.getBoolean("haptics", true),
         intensity = prefs.getInt("intensity", 70),
         repeatDelay = prefs.getInt("repeatDelay", 500),
@@ -169,7 +176,6 @@ class MainActivity : Activity() {
                 prefs.edit()
                     .putString("host", s.host)
                     .putInt("port", s.port)
-                    .putBoolean("dark", s.dark)
                     .putBoolean("haptics", s.vibrate)
                     .putInt("intensity", s.intensity)
                     .putInt("repeatDelay", s.repeatDelay)

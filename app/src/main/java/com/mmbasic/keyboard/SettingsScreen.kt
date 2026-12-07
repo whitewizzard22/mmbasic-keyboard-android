@@ -53,9 +53,9 @@ class SettingsScreen(
     private val onClosed: () -> Unit,
 ) {
     private var draft = start
-    // 0 Connection, 1 Look & feel, 2 Colours, 3 Key repeat. Settings opens on the tab last used.
+    // 0 Look, 1 Feel, 2 Connection. Settings opens on the tab last used.
     private val tabPrefs = activity.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-    private var tab = tabPrefs.getInt("settingsTab", 0).coerceIn(0, 3)
+    private var tab = tabPrefs.getInt("settingsTab3", 0).coerceIn(0, 2)
     private var hideBarsFn: ((Dialog) -> Unit)? = null
     private val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen)
     private val root = FrameLayout(activity)
@@ -149,7 +149,7 @@ class SettingsScreen(
         }
         row.addView(rail, LinearLayout.LayoutParams(dpi(220), MATCH))
         rail.addView(text("Settings", 20f, c.text, bold = true).apply { setPadding(dpi(16), 0, 0, dpi(10)) })
-        listOf("Connection", "Look & feel", "Colours", "Key repeat").forEachIndexed { i, name ->
+        listOf("Look", "Feel", "Connection").forEachIndexed { i, name ->
             val on = i == tab
             val item = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -157,7 +157,7 @@ class SettingsScreen(
                 background = if (on) rounded(c.raised, 10f) else null
                 isClickable = true
                 contentDescription = name
-                setOnClickListener { tab = i; tabPrefs.edit().putInt("settingsTab", i).apply(); render() }
+                setOnClickListener { tab = i; tabPrefs.edit().putInt("settingsTab3", i).apply(); render() }
             }
             item.addView(View(activity).apply { setBackgroundColor(if (on) c.accent else 0) }, LinearLayout.LayoutParams(dpi(3), dpi(28)))
             item.addView(text(name, 15f, if (on) c.text else c.muted, bold = on).apply { setPadding(dpi(13), 0, dpi(8), 0) })
@@ -172,8 +172,8 @@ class SettingsScreen(
             setPadding(dpi(28), dpi(16), dpi(40), dpi(12))
         }
         row.addView(right, LinearLayout.LayoutParams(0, MATCH, 1f))
-        if (tab == 2) {
-            // Colours has its own scrolling list, so it is not inside the page's scroller
+        if (tab == 0) {
+            // Look (the colours) has its own scrolling list, so it is not inside the page's scroller
             val area = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             right.addView(area, lp(MATCH, 0, 1f))
             coloursTab(area)
@@ -182,11 +182,7 @@ class SettingsScreen(
             right.addView(scroll, lp(MATCH, 0, 1f))
             val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             scroll.addView(body, FrameLayout.LayoutParams(MATCH, WRAP))
-            when (tab) {
-                0 -> connectionTab(body)
-                1 -> lookTab(body)
-                else -> repeatTab(body)
-            }
+            if (tab == 1) feelTab(body) else connectionTab(body)
         }
 
         // ---- Cancel / Save ----
@@ -314,17 +310,24 @@ class SettingsScreen(
         ticker.postDelayed({ tick() }, 300)
     }
 
-    // ---------------- Look & feel ----------------
+    // ---------------- Feel ----------------
 
-    private fun lookTab(body: LinearLayout) {
-        section(body, "Look & feel")
-        body.addView(switchRow("Dark Style", "Dark keys with amber highlights", draft.dark) {
-            draft = draft.copy(dark = it); root.post { render() }
-        }, lp(MATCH, WRAP, top = 8))
+    private fun feelTab(body: LinearLayout) {
+        section(body, "Feel")
         body.addView(switchRow("Vibrate", "Buzz on each key press", draft.vibrate) {
             draft = draft.copy(vibrate = it); root.post { render() }
-        }, lp(MATCH, WRAP, top = 6))
+        }, lp(MATCH, WRAP, top = 8))
         if (draft.vibrate) body.addView(intensityBox(), lp(MATCH, WRAP, top = 8))
+        section(body, "Key repeat", top = 18)
+        body.addView(segmented("Repeat Delay", "ms before repeating", delays, draft.repeatDelay) {
+            draft = draft.copy(repeatDelay = it); render()
+        }, lp(MATCH, WRAP, top = 10))
+        body.addView(segmented("Repeat Rate", "repeats per second", rates, draft.repeatRate) {
+            draft = draft.copy(repeatRate = it); render()
+        }, lp(MATCH, WRAP, top = 12))
+        body.addView(text("Hold a key and it repeats after the delay, at the rate, like a PC keyboard. Shift, Sym, Ctrl, Cursor and Caps don't repeat.", 12f, c.muted).apply {
+            setLineSpacing(0f, 1.2f)
+        }, lp(MATCH, WRAP, top = 12))
     }
 
     private fun switchRow(name: String, sub: String, on: Boolean, changed: (Boolean) -> Unit): View {
@@ -406,7 +409,7 @@ class SettingsScreen(
         Slot("fkey", "Function keys", "F1–F12", singles = true),
         Slot("num", "Number keys", "1–0", singles = true),
         Slot("alpha", "Letter keys", "a–z", singles = true),
-        Slot("mod", "Modifier keys", "Esc, Backspace, Del, Settings, Shift, Caps, Ctrl, Cursor, Sym", singles = true),
+        Slot("mod", "Modifier keys", "Esc, Backspace, Del, Shift, Caps, Ctrl, Cursor, Sym", singles = true),
         Slot("cur", "Cursor keys", "The 10 keys on the Cursor screen", singles = true),
         Slot("enter", "Enter", "The tall key"),
         Slot("space", "Space bar", "The long key"),
@@ -415,7 +418,7 @@ class SettingsScreen(
     )
 
     /** The groups whose legends change on each layer. */
-    private val layerGroupIds = mapOf("sym" to listOf("num", "alpha"), "ctrl" to listOf("fkey", "num", "alpha"))
+    private val layerGroupIds = mapOf("sym" to listOf("num", "alpha"), "ctrl" to listOf("fkey", "num", "alpha", "mod"))
     private val groupNames = mapOf("fkey" to "Function keys", "num" to "Number keys", "alpha" to "Letter keys",
         "mod" to "Modifier keys", "cur" to "Cursor keys")
     private val quickPicks = mapOf(
@@ -455,15 +458,16 @@ class SettingsScreen(
     private fun isOwn(id: String): Boolean =
         if (layer == "n") kc.singles.containsKey(id) else kc.layerSingles[layer]?.containsKey(id) == true
 
-    /** The legend colour of a key on the layer being edited. */
+    /** The key and legend colours of a key on the layer being edited. */
     private fun legendOf(group: String, id: String?) = kc.legendOn(lname(), group, id, kc.pair(group, id)[1])
+    private fun keyOf(group: String, id: String?) = kc.keyOn(lname(), group, id, kc.pair(group, id)[0])
 
     /** Keys of a group with their own colours, grouped by identical colours, in keyboard order. */
     private fun ownSets(g: String): List<List<String>> {
         val out = LinkedHashMap<String, MutableList<String>>()
         for (id in KeyColours.keysOf(g)) {
             if (!isOwn(id)) continue
-            val key = if (layer == "n") kc.pair(g, id).let { "${it[0]}|${it[1]}" } else legendOf(g, id).toString()
+            val key = "${keyOf(g, id)}|${legendOf(g, id)}"
             out.getOrPut(key) { ArrayList() }.add(id)
         }
         return out.values.toList()
@@ -475,7 +479,6 @@ class SettingsScreen(
         adding == "cur" || selGroup == "cur" || (selIds?.firstOrNull()?.let { KeyColours.groupOf(it) == "cur" } == true)
 
     private fun curPart(): Int = when {
-        layer != "n" -> 1
         selGroup == "outside" || selGroup == "panel" -> 0
         else -> part
     }
@@ -485,8 +488,14 @@ class SettingsScreen(
         val g = selGroup
         val ids = selIds
         if (layer != "n") {
-            if (g != null) return kc.layerGroups[layer]?.get(g) ?: kc[g + "L"]
-            if (ids != null) return legendOf(KeyColours.groupOf(ids[0]), ids[0])
+            if (g != null) {
+                val own = kc.layerGroups[layer]?.get(g)?.get(p) ?: 0
+                return if (own != 0) own else kc[g + (if (p == 0) "K" else "L")]
+            }
+            if (ids != null) {
+                val gi = KeyColours.groupOf(ids[0])
+                return if (p == 0) keyOf(gi, ids[0]) else legendOf(gi, ids[0])
+            }
             return 0
         }
         if (g != null) {
@@ -496,28 +505,19 @@ class SettingsScreen(
         return 0
     }
 
-    /** The key colour behind the legend being edited, for the contrast check. */
-    private fun keyColourOfSel(): Int {
-        val g = selGroup
-        val ids = selIds
-        return when {
-            ids != null -> kc.pair(KeyColours.groupOf(ids[0]), ids[0])[0]
-            g == "caps" -> kc.pair("mod", "Caps")[0]
-            g != null -> kc[g + "K"]
-            else -> 0
-        }
-    }
-
     private fun setCol(v: Int) {
         val g = selGroup
         val ids = selIds
         val p = curPart()
         if (layer != "n") {
             if (g != null) {
-                kc.layerGroups.getOrPut(layer) { HashMap() }[g] = v
+                kc.layerGroups.getOrPut(layer) { HashMap() }.getOrPut(g) { IntArray(2) }[p] = v
             } else if (ids != null) {
                 val m = kc.layerSingles.getOrPut(layer) { LinkedHashMap() }
-                for (id in ids) m[id] = v
+                for (id in ids) {
+                    val gi = KeyColours.groupOf(id)
+                    m.getOrPut(id) { intArrayOf(keyOf(gi, id), legendOf(gi, id)) }[p] = v
+                }
             }
         } else if (g != null) {
             if (g == "outside" || g == "panel") {
@@ -534,20 +534,21 @@ class SettingsScreen(
         refreshLive()
     }
 
-    /** Give keys their own colours (or own legend colours on Sym / Ctrl), starting from the first one's. */
+    /** Give keys their own colours (on Sym / Ctrl: for that layer), starting from the first one's. */
     private fun makeOwn(ids: List<String>) {
         if (ids.isEmpty()) return
         val g = KeyColours.groupOf(ids[0])
         if (layer != "n") {
-            val c = legendOf(g, ids[0])
+            val k = keyOf(g, ids[0])
+            val l = legendOf(g, ids[0])
             val m = kc.layerSingles.getOrPut(layer) { LinkedHashMap() }
-            for (id in ids) m[id] = c
+            for (id in ids) m[id] = intArrayOf(k, l)
         } else {
             val c = kc.pair(g, ids[0]).clone()
             for (id in ids) kc.singles[id] = c.clone()
         }
         selGroup = null; selIds = ids; adding = null; picked.clear(); tapped = null
-        part = if (layer == "n") 0 else 1
+        part = 0
         render()
     }
 
@@ -603,6 +604,7 @@ class SettingsScreen(
         // ---- top: which keyboard, which layer, and the full-size preview ----
         val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         area.addView(head, lp(MATCH, dpi(36)))
+        // Light or Dark follows Android; this only picks which keyboard's colours to edit
         head.addView(choice(listOf("Light", "Dark"), if (editDark) 1 else 0, 12f) { i ->
             editDark = i == 1; adding = null; picked.clear(); clearSel(); render()
         }, LinearLayout.LayoutParams(dpi(130), MATCH))
@@ -632,11 +634,10 @@ class SettingsScreen(
         pv.onPreviewTap = { g, s -> pickFromPreview(g, s) }
         pv.previewOutline = { g, s -> outlined(g, s) }
         pv.previewTicked = { _, s -> adding != null && s != null && s in picked }
-        val showSet = layer == "n" && (selIds?.contains("Set") == true || tapped == "Set")
         pv.setPreviewState(
             shift = layer == "n" && selGroup == "hi",
             capsOn = layer == "n" && selGroup == "caps" && part == 0,
-            ctrl = layer == "ctrl" || showSet,
+            ctrl = layer == "ctrl",
             sym = layer == "sym",
             cursor = onCursorScreen())
         pv.background = rounded(0, 8f)
@@ -677,7 +678,7 @@ class SettingsScreen(
             val sg = selGroup
             val si = selIds
             if (t != null && sg != null && KeyColours.groupOf(t) == sg) {
-                side.addView(smallButton("Give ${keyLabel(t)} its own " + (if (layer == "n") "colour" else "legend colour"), accent = true) {
+                side.addView(smallButton("Give ${keyLabel(t)} its own " + (if (layer == "n") "colour" else "${layerName()} colours"), accent = true) {
                     makeOwn(listOf(t))
                 }, lp(MATCH, dpi(34), top = 8))
             } else if (t != null && si != null && si.size > 1 && t in si) {
@@ -688,7 +689,7 @@ class SettingsScreen(
             side.addView(text(
                 when {
                     hasSel() -> "Dashed outline = the keys this colour changes. Tap a key in the picture to jump to it."
-                    layer == "n" -> "Keys that share their own colour are listed together under their group. × puts them back to the group colour."
+                    layer == "n" -> "Light or Dark follows Android; the switch above picks which to edit. Keys that share their own colour are listed together; × puts them back."
                     else -> "Only legend colours change on this layer. Tap a key in the picture to pick it."
                 }, 11f, c.muted).apply { setLineSpacing(0f, 1.15f) }, lp(MATCH, WRAP, top = 8))
             if (layer == "n") {
@@ -735,7 +736,7 @@ class SettingsScreen(
         } else {
             selIds = null; selGroup = group; tapped = if (hasSingles) own else null
         }
-        part = if (layer == "n") 0 else 1
+        part = 0
         root.post { render() }
     }
 
@@ -748,8 +749,7 @@ class SettingsScreen(
             "outside", "panel" -> group == g
             "hi" -> own == "Shift"
             "caps" -> own == "Caps"
-            else -> group == g && (own == null || !isOwn(own)) &&
-                !(own == "Set" && layer == "n" && kc.singles.containsKey("Del"))
+            else -> group == g && (own == null || !isOwn(own))
         }
     }
 
@@ -792,23 +792,37 @@ class SettingsScreen(
             }
             for (g in layerGroupIds.getValue(layer)) {
                 val own = kc.layerGroups[layer]?.get(g)
+                val ownKey = own != null && own[0] != 0
+                val ownLegend = own != null && own[1] != 0
                 val keys = KeyColours.keysOf(g)
-                left.addView(listRow(groupNames.getValue(g), if (own != null) "Own legend colour" else "Same as Normal",
-                    kc[g + "K"], own ?: kc[g + "L"], keyLabel(keys[0]) + keyLabel(keys[1])) {
-                    selGroup = g; selIds = null; part = 1; tapped = null; render()
+                val sub = when {
+                    ownKey && ownLegend -> "Own key and legend colours"
+                    ownKey -> "Own key colour"
+                    ownLegend -> "Own legend colour"
+                    g == "mod" -> "Same as Normal · Del shows as the Settings cog"
+                    else -> "Same as Normal"
+                }
+                left.addView(listRow(groupNames.getValue(g), sub, getGroupOn(g, 0), getGroupOn(g, 1),
+                    if (g == "mod") "Aa" else keyLabel(keys[0]) + keyLabel(keys[1])) {
+                    selGroup = g; selIds = null; part = 0; tapped = null; render()
                 }, lp(MATCH, WRAP, top = topGap()))
                 singleRows(left, g)
             }
         }
     }
 
+    /** A group's key (0) or legend (1) colour on the layer being edited. */
+    private fun getGroupOn(g: String, p: Int): Int {
+        val own = kc.layerGroups[layer]?.get(g)?.get(p) ?: 0
+        return if (own != 0) own else kc[g + (if (p == 0) "K" else "L")]
+    }
+
     /** The keys of a group with their own colours (sharing colours = one row), then "Pick keys". */
     private fun singleRows(left: LinearLayout, g: String) {
         for (ids in ownSets(g)) {
-            val cc = kc.pair(g, ids[0])
-            left.addView(singleRow(ids, cc[0], legendOf(g, ids[0])), lp(MATCH, dpi(36), top = 4).apply { leftMargin = dpi(18) })
+            left.addView(singleRow(ids, keyOf(g, ids[0]), legendOf(g, ids[0])), lp(MATCH, dpi(36), top = 4).apply { leftMargin = dpi(18) })
         }
-        left.addView(addRow(if (layer == "n") "Pick keys for their own colour" else "Pick keys for their own legend colour") {
+        left.addView(addRow(if (layer == "n") "Pick keys for their own colour" else "Pick keys for their own ${layerName()} colours") {
             adding = g; picked.clear(); clearSel(); render()
         }, lp(MATCH, dpi(34), top = 4).apply { leftMargin = dpi(18) })
     }
@@ -851,7 +865,7 @@ class SettingsScreen(
             background = rounded(c.surface, 9f, c.line)
             isClickable = true
             contentDescription = names
-            setOnClickListener { selGroup = null; selIds = ids; part = if (layer == "n") 0 else 1; tapped = null; render() }
+            setOnClickListener { selGroup = null; selIds = ids; part = 0; tapped = null; render() }
         }
         outer.addView(row, LinearLayout.LayoutParams(0, MATCH, 1f))
         row.addView(swatch(bg, fg, keyLabel(ids[0]) + (if (ids.size > 1) "…" else ""), 40))
@@ -899,7 +913,7 @@ class SettingsScreen(
                 line = l
                 left.addView(l, lp(MATCH, dpi(36), top = 6))
             }
-            val cc = kc.pair(g, id)
+            val cc = intArrayOf(keyOf(g, id), legendOf(g, id))
             val on = id in picked
             val cell = FrameLayout(activity).apply {
                 background = GradientDrawable().apply {
@@ -966,30 +980,31 @@ class SettingsScreen(
                 layer == "n" -> KeyColours.nameOf(ids[0])
                 else -> "$names legend"
             }
-            sub = if (ids == listOf("Set")) "Shown in place of Del while Ctrl is held"
-                else (if (layer == "n") "Own colours · " else "Own legend colour · ") + groupNames.getValue(KeyColours.groupOf(ids[0]))
+            sub = (if (layer == "n") "Own colours · " else "Own ${layerName()} colours · ") + groupNames.getValue(KeyColours.groupOf(ids[0]))
         } else {
             val gg = g ?: return
             title = if (layer == "n") (slot?.name ?: gg) else groupNames.getValue(gg) + " · ${layerName()} legends"
-            sub = if (layer == "n") (slot?.sub ?: "") else "One legend colour for the whole group"
+            sub = if (layer == "n") (slot?.sub ?: "") else "${layerName()} colours for the whole group"
         }
         left.addView(editorHeader(title, sub) { clearSel(); render() })
 
-        // On Sym / Ctrl a whole group can simply follow its Normal legend colour
+        // On Sym / Ctrl a whole group's key or legend colour can simply follow Normal
         var showRgb = true
+        var choiceShown = false
         if (layer != "n" && g != null) {
-            val same = kc.layerGroups[layer]?.get(g) == null
+            left.addView(choice(listOf("Key", "Legend"), curPart(), 13f) { i -> part = i; render() }, lp(MATCH, dpi(36), top = 8))
+            choiceShown = true
+            val p = curPart()
+            val same = (kc.layerGroups[layer]?.get(g)?.get(p) ?: 0) == 0
             showRgb = !same
-            left.addView(switchRow("Same as Normal", "Uses the group's normal legend colour", same) { on ->
-                if (on) {
-                    kc.layerGroups[layer]?.remove(g)
-                } else {
-                    kc.layerGroups.getOrPut(layer) { HashMap() }[g] = kc[g + "L"]
-                }
+            left.addView(switchRow("Same as Normal", if (p == 0) "Uses the group's normal key colour" else "Uses the group's normal legend colour", same) { on ->
+                val arr = kc.layerGroups.getOrPut(layer) { HashMap() }.getOrPut(g) { IntArray(2) }
+                arr[p] = if (on) 0 else kc[g + (if (p == 0) "K" else "L")]
+                if (arr[0] == 0 && arr[1] == 0) kc.layerGroups[layer]?.remove(g)
                 root.post { render() }
             }, lp(MATCH, WRAP, top = 6))
         }
-        val two = layer == "n" && (ids != null || slot?.two == true)
+        val two = !choiceShown && (ids != null || slot?.two == true)
 
         if (showRgb) {
             // Key / Legend (or On / Off), a sample of the colour, and its hex code
@@ -1000,7 +1015,7 @@ class SettingsScreen(
                 top.addView(choice(listOf(labels.first, labels.second), curPart(), 13f) { i -> part = i; render() },
                     LinearLayout.LayoutParams(0, MATCH, 1f))
             } else {
-                top.addView(text(if (layer == "n") "One colour" else "Legend colour", 12f, c.muted), LinearLayout.LayoutParams(0, WRAP, 1f))
+                top.addView(text(if (choiceShown) (if (curPart() == 0) "Key colour" else "Legend colour") else "One colour", 12f, c.muted), LinearLayout.LayoutParams(0, WRAP, 1f))
             }
             val chip = View(activity)
             top.addView(chip, LinearLayout.LayoutParams(dpi(28), dpi(28)).apply { leftMargin = dpi(8) })
@@ -1125,8 +1140,7 @@ class SettingsScreen(
                 val isCaps = g == "caps" && layer == "n"
                 val r = when {
                     isCaps -> KeyColours.contrast(getCol(0), kc.pair("mod", "Caps")[0])
-                    layer == "n" -> KeyColours.contrast(getCol(0), getCol(1))
-                    else -> KeyColours.contrast(keyColourOfSel(), getCol(1))
+                    else -> KeyColours.contrast(getCol(0), getCol(1))
                 }
                 val good = if (isCaps) 3.0 else 4.5
                 val fair = if (isCaps) 2.0 else 3.0
@@ -1189,21 +1203,6 @@ class SettingsScreen(
         d.setContentView(box)
         d.setOnShowListener { hideBarsFn?.invoke(d) }
         d.show()
-    }
-
-    // ---------------- Key repeat ----------------
-
-    private fun repeatTab(body: LinearLayout) {
-        section(body, "Key repeat")
-        body.addView(segmented("Repeat Delay", "ms before repeating", delays, draft.repeatDelay) {
-            draft = draft.copy(repeatDelay = it); render()
-        }, lp(MATCH, WRAP, top = 12))
-        body.addView(segmented("Repeat Rate", "repeats per second", rates, draft.repeatRate) {
-            draft = draft.copy(repeatRate = it); render()
-        }, lp(MATCH, WRAP, top = 14))
-        body.addView(text("Hold a key and it repeats after the delay, at the rate, like a PC keyboard. Shift, Sym, Ctrl, Cursor and Caps don't repeat.", 12f, c.muted).apply {
-            setLineSpacing(0f, 1.2f)
-        }, lp(MATCH, WRAP, top = 12))
     }
 
     private fun segmented(name: String, unit: String, values: List<Int>, current: Int, picked: (Int) -> Unit): View {
