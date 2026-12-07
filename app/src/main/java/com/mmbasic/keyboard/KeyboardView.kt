@@ -455,6 +455,7 @@ class KeyboardView(context: Context) : View(context) {
         val kl = look(key) ?: return
         if (!kl.enabled) return
         if (kl.gearIcon) {                 // Ctrl + Del (shown as a gear): hold to open the settings
+            if (onOpenSettings == null) return  // the full-size preview inside Settings: nothing to open
             stopRepeat()
             pointerKeys[pointer] = key.id  // highlight (no single buzz: the pulsing starts now)
             pressed.add(key.id)

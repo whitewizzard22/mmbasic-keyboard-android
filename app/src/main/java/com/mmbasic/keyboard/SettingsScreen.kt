@@ -1183,17 +1183,28 @@ class SettingsScreen(
         setOnClickListener { click() }
     }
 
-    /** The whole screen as the keyboard, in the colours being edited. It does not type. */
+    /**
+     * The whole screen as a fully working keyboard in the colours being edited, starting on Normal:
+     * modifiers, Caps, the Cursor screen, key repeat and vibration all work (using the settings as they
+     * are now, saved or not), but nothing is sent, and Ctrl + Del does not open Settings.
+     */
     private fun showFullPreview() {
         val d = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen)
         val box = FrameLayout(activity)
-        val kv = makePreview(Layout.BORDER_DP).apply {
-            previewToggles = true
-            onPreviewTap = { _, _ -> }
+        val kv = KeyboardView(activity).apply {
+            theme = if (editDark) Theme.DARK else Theme.LIGHT
+            colours = kc
+            statusDot = 1
+            haptics = draft.vibrate
+            hapticStrength = draft.intensity
+            repeatDelayMs = draft.repeatDelay.toLong()
+            repeatRate = draft.repeatRate
+            onSend = null                // typing goes nowhere
+            onOpenSettings = null        // so Ctrl + Del does nothing here
+            canRepeat = { true }
         }
-        kv.setPreviewState(shift = false, capsOn = false, ctrl = layer == "ctrl", sym = layer == "sym", cursor = onCursorScreen())
         box.addView(kv, FrameLayout.LayoutParams(MATCH, MATCH))
-        val what = (if (editDark) "Dark" else "Light") + " keyboard" + (if (layer == "n") "" else " · ${layerName()} held")
+        val what = (if (editDark) "Dark" else "Light") + " keyboard"
         val pill = text("Preview · $what · not typing · tap here or Back to close",
             12f, 0xFFFFFFFF.toInt(), bold = true).apply {
             background = rounded(0xB8000000.toInt(), 11f)
