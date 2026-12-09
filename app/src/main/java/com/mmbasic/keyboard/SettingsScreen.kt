@@ -1454,7 +1454,12 @@ class SettingsScreen(
         area.addView(actionBar(), lp(MATCH, dpi(56), top = 12))
     }
 
+    /** Where each list (0 light, 1 dark) was scrolled to, so it stays put when the screen is redrawn. */
+    private val listScrollY = IntArray(2)
+
     private fun keyboardList(dark: Boolean, firstTime: Boolean): View {
+        val idx = if (dark) 1 else 0
+        val mine = profs.filter { it.dark == dark }
         val panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(c.surface, 14f, c.line)
@@ -1464,7 +1469,7 @@ class SettingsScreen(
         panel.addView(head)
         val words = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         head.addView(words, LinearLayout.LayoutParams(0, WRAP, 1f))
-        words.addView(text(if (dark) "DARK KEYBOARDS" else "LIGHT KEYBOARDS", 11f, c.accent, bold = true).apply { letterSpacing = 0.08f })
+        words.addView(text((if (dark) "DARK KEYBOARDS" else "LIGHT KEYBOARDS") + " (${mine.size})", 11f, c.accent, bold = true).apply { letterSpacing = 0.08f })
         words.addView(text(if (dark) "When Android is in dark mode" else "When Android is in light mode", 11f, c.muted))
         if (dark == draft.dark) head.addView(text("IN USE NOW", 10f, c.accent, bold = true).apply {
             background = rounded(0, 6f, c.accent)
@@ -1475,8 +1480,24 @@ class SettingsScreen(
         panel.addView(scroll, lp(MATCH, 0, 1f, top = 6))
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list, FrameLayout.LayoutParams(MATCH, WRAP))
-        profs.filter { it.dark == dark }.forEachIndexed { i, p ->
-            list.addView(keyboardRow(p), lp(MATCH, dpi(42), top = if (i == 0) 0 else 6))
+        var pickedRow: View? = null
+        mine.forEachIndexed { i, p ->
+            val r = keyboardRow(p)
+            if (p.id == selId) pickedRow = r
+            list.addView(r, lp(MATCH, dpi(42), top = if (i == 0) 0 else 6))
+        }
+        // Keep the list where it was, then make sure the picked keyboard is on screen
+        scroll.setOnScrollChangeListener { _, _, y, _, _ -> listScrollY[idx] = y }
+        val target = pickedRow
+        scroll.post {
+            scroll.scrollTo(0, listScrollY[idx])
+            if (target != null) {
+                val y = scroll.scrollY
+                val h = scroll.height
+                val gap = dpi(6)
+                if (target.top - gap < y) scroll.scrollTo(0, maxOf(0, target.top - gap))
+                else if (target.bottom + gap > y + h) scroll.scrollTo(0, target.bottom + gap - h)
+            }
         }
         if (firstTime) panel.addView(text("Tap a keyboard to pick it, then use the buttons below. Changes save straight away.", 11f, c.muted).apply {
             setLineSpacing(0f, 1.15f)
