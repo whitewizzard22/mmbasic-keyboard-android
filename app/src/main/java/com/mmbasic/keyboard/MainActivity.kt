@@ -27,6 +27,8 @@ class MainActivity : Activity() {
     private var linkState = 0          // 0 connecting, 1 connected, 2 offline
     private var linkReason = ""
     private var settingsOpen = false
+    private var linkHost = ""          // the address the link is using now
+    private var linkPort = 0
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +44,7 @@ class MainActivity : Activity() {
         applyToKeyboard(loadSettings())
 
         val s = loadSettings()
+        linkHost = s.host; linkPort = s.port
         link = PicoLink(s.host, s.port, { wifi }) { status ->
             main.post {
                 when (status) {
@@ -141,26 +144,28 @@ class MainActivity : Activity() {
 
     // ---------------- Settings ----------------
 
-    private fun loadSettings() = Settings(
-        host = prefs.getString("host", "192.168.4.1") ?: "192.168.4.1",
-        port = prefs.getInt("port", 5000),
-        // Light or dark follows Android's own dark-mode setting
-        dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
-        vibrate = prefs.getBoolean("haptics", true),
-        intensity = prefs.getInt("intensity", 70),
-        repeatDelay = prefs.getInt("repeatDelay", 500),
-        repeatRate = prefs.getInt("repeatRate", 20),
-        colLight = KeyColours.decode(prefs.getString("coloursLight", null), dark = false),
-        colDark = KeyColours.decode(prefs.getString("coloursDark", null), dark = true),
-    )
+    private fun loadSettings(): Settings {
+        val loaded = ProfileStore.load(prefs)
+        return Settings(
+            host = prefs.getString("host", "192.168.4.1") ?: "192.168.4.1",
+            port = prefs.getInt("port", 5000),
+            // Light or dark follows Android's own dark-mode setting
+            dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
+            profiles = loaded.profiles,
+            liveLight = loaded.liveLight,
+            liveDark = loaded.liveDark,
+        )
+    }
 
+    /** The keyboard takes the live Light or Dark profile, whichever Android's dark mode asks for. */
     private fun applyToKeyboard(s: Settings) {
-        keyboard.theme = if (s.dark) Theme.DARK else Theme.LIGHT
-        keyboard.colours = if (s.dark) s.colDark else s.colLight
-        keyboard.haptics = s.vibrate
-        keyboard.hapticStrength = s.intensity
-        keyboard.repeatDelayMs = s.repeatDelay.toLong()
-        keyboard.repeatRate = s.repeatRate
+        val p = s.live()
+        keyboard.theme = if (p.dark) Theme.DARK else Theme.LIGHT
+        keyboard.colours = p.colours
+        keyboard.haptics = p.vibrate
+        keyboard.hapticStrength = p.intensity
+        keyboard.repeatDelayMs = p.repeatDelay.toLong()
+        keyboard.repeatRate = p.repeatRate
     }
 
     private fun showSettings() {
@@ -168,23 +173,21 @@ class MainActivity : Activity() {
         settingsOpen = true
         // The long buzz has had its moment; make sure nothing keeps vibrating behind the settings
         main.postDelayed({ keyboard.stopHaptics() }, 400)
-        val before = loadSettings()
         SettingsScreen(
-            this, before,
+            this, loadSettings(),
             status = { LinkStatus(linkState, linkReason, link.unconfirmed(), keyboard.lastSent) },
+            // Called after every change (Settings saves as it goes) and once more when it closes
             onSave = { s ->
                 prefs.edit()
                     .putString("host", s.host)
                     .putInt("port", s.port)
-                    .putBoolean("haptics", s.vibrate)
-                    .putInt("intensity", s.intensity)
-                    .putInt("repeatDelay", s.repeatDelay)
-                    .putInt("repeatRate", s.repeatRate)
-                    .putString("coloursLight", s.colLight.encode())
-                    .putString("coloursDark", s.colDark.encode())
                     .apply()
+                ProfileStore.save(prefs, s.profiles, s.liveLight, s.liveDark)
                 applyToKeyboard(s)
-                if (s.host != before.host || s.port != before.port) link.update(s.host, s.port)
+                if (s.host != linkHost || s.port != linkPort) {
+                    linkHost = s.host; linkPort = s.port
+                    link.update(s.host, s.port)
+                }
             },
             onClosed = { settingsOpen = false; goFullScreen() },
         ).show { d -> hideBars(d.window) }
