@@ -1486,19 +1486,25 @@ class SettingsScreen(
             if (p.id == selId) pickedRow = r
             list.addView(r, lp(MATCH, dpi(42), top = if (i == 0) 0 else 6))
         }
-        // Keep the list where it was, then make sure the picked keyboard is on screen
-        scroll.setOnScrollChangeListener { _, _, y, _, _ -> listScrollY[idx] = y }
+        // Keep the list where it was, then make sure the picked keyboard is on screen. This is done just before the
+        // list is first drawn (not after), so it never shows at the top for a moment and then jumps: no flicker.
         val target = pickedRow
-        scroll.post {
-            scroll.scrollTo(0, listScrollY[idx])
-            if (target != null) {
-                val y = scroll.scrollY
-                val h = scroll.height
-                val gap = dpi(6)
-                if (target.top - gap < y) scroll.scrollTo(0, maxOf(0, target.top - gap))
-                else if (target.bottom + gap > y + h) scroll.scrollTo(0, target.bottom + gap - h)
+        scroll.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                scroll.viewTreeObserver.removeOnPreDrawListener(this)
+                scroll.scrollTo(0, listScrollY[idx])
+                if (target != null) {
+                    val y = scroll.scrollY
+                    val h = scroll.height
+                    val gap = dpi(6)
+                    if (target.top - gap < y) scroll.scrollTo(0, maxOf(0, target.top - gap))
+                    else if (target.bottom + gap > y + h) scroll.scrollTo(0, target.bottom + gap - h)
+                }
+                listScrollY[idx] = scroll.scrollY
+                scroll.setOnScrollChangeListener { _, _, sy, _, _ -> listScrollY[idx] = sy }
+                return true
             }
-        }
+        })
         if (firstTime) panel.addView(text("Tap a keyboard to pick it, then use the buttons below. Changes save straight away.", 11f, c.muted).apply {
             setLineSpacing(0f, 1.15f)
         }, lp(MATCH, WRAP, top = 6))
