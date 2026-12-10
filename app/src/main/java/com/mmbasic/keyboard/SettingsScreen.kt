@@ -34,6 +34,7 @@ data class Settings(
     val profiles: List<Profile>,       // the keyboards: the two built-in ones first, then the user's own
     val liveLight: String,             // id of the keyboard used while Android is light
     val liveDark: String,              // and while it is dark
+    val layout: String = "QWERTY",     // letter layout for every keyboard: QWERTY, QWERTZ or AZERTY (3.17)
 ) {
     /** The keyboard in use now. */
     fun live(): Profile = profiles.firstOrNull { it.id == (if (dark) liveDark else liveLight) }
@@ -60,8 +61,8 @@ class SettingsScreen(
 ) {
     private var draft = start
     private val tabPrefs = activity.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-    // 0 Keyboards, 1 Wi-Fi Settings, 2 the editor of one keyboard. Settings opens on the tab last used.
-    private var page = if (tabPrefs.getInt("settingsPage", 0) == 1) 1 else 0
+    // 0 Keyboards, 1 Wi-Fi Settings, 2 the editor of one keyboard, 3 Typing. Settings opens on the tab last used.
+    private var page = tabPrefs.getInt("settingsPage", 0).let { if (it == 1 || it == 3) it else 0 }
     private var edTab = 0                      // in the editor: 0 Colours, 1 Feel
     private var hideBarsFn: ((Dialog) -> Unit)? = null
     private val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen)
@@ -225,12 +226,14 @@ class SettingsScreen(
         when (page) {
             0 -> keyboardsPage(area)
             1 -> wifiPage(area)
+            3 -> typingPage(area)
             else -> if (edTab == 0) coloursTab(area) else feelPage(area)
         }
         val msg = snackText
-        if (msg != null && page == 0) {
-            box.addView(snackView(msg), FrameLayout.LayoutParams(WRAP, dpi(44), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dpi(82)
+        if (msg != null && (page == 0 || page == 3)) {
+            // The Typing tab's message has no UNDO (the user's choice: just tap the old layout again)
+            box.addView(snackView(msg, withUndo = page == 0), FrameLayout.LayoutParams(WRAP, dpi(44), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dpi(if (page == 0) 82 else 70)
             })
         }
         fitToScreen()
@@ -297,12 +300,14 @@ class SettingsScreen(
     /** Settings, the two tabs, Undo and Done. */
     private fun topBar(): View {
         val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(text("Settings", 20f, c.text, bold = true), LinearLayout.LayoutParams(dpi(120), WRAP))
-        bar.addView(choice(listOf("Keyboards", "Wi-Fi Settings"), page, 14f) { i ->
-            page = i; tabPrefs.edit().putInt("settingsPage", i).apply(); hideSnack(); render()
-        }, LinearLayout.LayoutParams(dpi(300), dpi(40)).apply { leftMargin = dpi(14) })
+        bar.addView(text("Settings", 20f, c.text, bold = true), LinearLayout.LayoutParams(dpi(110), WRAP))
+        // Keyboards | Typing | Wi-Fi Settings (pages 0, 3, 1)
+        val pages = listOf(0, 3, 1)
+        bar.addView(choice(listOf("Keyboards", "Typing", "Wi-Fi Settings"), pages.indexOf(page).coerceAtLeast(0), 14f) { i ->
+            page = pages[i]; tabPrefs.edit().putInt("settingsPage", page).apply(); hideSnack(); render()
+        }, LinearLayout.LayoutParams(dpi(380), dpi(40)).apply { leftMargin = dpi(14) })
         bar.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
-        bar.addView(undoButton(), LinearLayout.LayoutParams(WRAP, dpi(40)))
+        if (page != 3) bar.addView(undoButton(), LinearLayout.LayoutParams(WRAP, dpi(40)))     // no Undo on Typing
         bar.addView(button("Done", filled = true) { dialog.dismiss() }, LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(10) })
         return bar
     }
@@ -606,7 +611,7 @@ class SettingsScreen(
         0xFFD93A3F.toInt(), 0xFFF2A93B.toInt(), 0xFF2EA043.toInt(), 0xFF2563EB.toInt(), 0xFF8B5CF6.toInt())
 
     private fun lname(): String? = if (layer == "n") null else layer
-    private fun keyLabel(id: String) = KeyColours.labelOf(id, lname())
+    private fun keyLabel(id: String) = kc.label(id, lname())
     private fun hasSel() = selGroup != null || selIds != null
     private fun clearSel() { selGroup = null; selIds = null; tapped = null }
     private fun layerName() = if (layer == "sym") "Sym" else "Ctrl"
@@ -844,6 +849,16 @@ class SettingsScreen(
                     layer == "n" -> "Tap a group, or a key in the picture. Keys that share their own colour are listed together; × puts them back."
                     else -> "Colours while ${layerName()} is held. Tap a key in the picture to pick it."
                 }, 11f, c.muted).apply { setLineSpacing(0f, 1.15f) }, lp(MATCH, WRAP, top = 8))
+            if (layer == "sym" && !hasSel()) {
+                // Move the Sym symbols to other keys (3.17)
+                val moved = kc.symMoved()
+                val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                side.addView(line, lp(MATCH, dpi(40), top = 8))
+                line.addView(smallButton("Move symbols…", accent = true) { moveBox() }, LinearLayout.LayoutParams(0, MATCH, 1f))
+                line.addView(smallButton(if (moved == 0) "Symbols in original places" else "Reset symbol places ($moved moved)") {
+                    if (moved > 0) { checkpoint(); kc.placeSyms(KeyColours.DEFAULT_SYM.toCharArray()); render() }
+                }, LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(8) })
+            }
             if (layer == "n" && !hasSel()) {
                 side.addView(smallButton("Reset to the original ${ed.typeName().lowercase()} colours") {
                     checkpoint(); ed.colours = KeyColours.defaults(editDark); clearSel(); render()
@@ -1606,7 +1621,7 @@ class SettingsScreen(
     // ---- the Undo bar after Move and Delete ----
 
     private var snackText: String? = null
-    private val snackHide = Runnable { snackText = null; if (page == 0) render() }
+    private val snackHide = Runnable { snackText = null; if (page == 0 || page == 3) render() }
 
     private fun snack(msg: String) {
         snackText = msg
@@ -1617,7 +1632,7 @@ class SettingsScreen(
 
     private fun hideSnack() { snackText = null; ticker.removeCallbacks(snackHide) }
 
-    private fun snackView(msg: String): View {
+    private fun snackView(msg: String, withUndo: Boolean = true): View {
         val bar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1626,6 +1641,7 @@ class SettingsScreen(
             elevation = dp(6f)
         }
         bar.addView(text(msg, 13f, 0xFFE6EDF3.toInt()).apply { isSingleLine = true })
+        if (!withUndo) { bar.setPadding(dpi(16), 0, dpi(16), 0); return bar }
         bar.addView(text("UNDO", 13f, 0xFFF2A93B.toInt(), bold = true).apply {
             gravity = Gravity.CENTER
             setPadding(dpi(14), 0, dpi(14), 0)
@@ -1967,6 +1983,243 @@ class SettingsScreen(
         val d = popup(box, typing = false, widthDp = 600)
         dlg = d
         d.setOnDismissListener { inBox = false; cpKey = null; render() }
+    }
+
+    // ---------------- Typing (3.17) ----------------
+    // One letter layout for every keyboard: QWERTY, QWERTZ or AZERTY. Tap a card and it is used straight away.
+
+    private fun typingPage(area: LinearLayout) {
+        val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        area.addView(head, lp(MATCH, WRAP))
+        head.addView(text("LETTER LAYOUT", 11f, c.accent, bold = true).apply { letterSpacing = 0.08f })
+        head.addView(text("For every keyboard", 12f, c.muted), LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dpi(10) })
+
+        val cards = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        area.addView(cards, lp(MATCH, 0, 1f, top = 10))
+        LetterLayout.NAMES.forEachIndexed { i, name ->
+            cards.addView(layoutCard(name), LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (i > 0) leftMargin = dpi(12) })
+        }
+
+        val foot = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        area.addView(foot, lp(MATCH, dpi(40), top = 10))
+        foot.addView(text("Only the letters move: orange = a different place from QWERTY. Your Sym symbols, colours and feel stay on the same keys.", 12f, c.muted).apply {
+            setLineSpacing(0f, 1.15f)
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        foot.addView(text("Try ${draft.layout} full size", 14f, c.text, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dpi(16), 0, dpi(16), 0)
+            background = rounded(0, 10f, c.line)
+            isClickable = true
+            setOnClickListener { showFullPreview(profileById(liveId())) }
+        }, LinearLayout.LayoutParams(WRAP, MATCH).apply { leftMargin = dpi(12) })
+    }
+
+    private fun layoutCard(name: String): View {
+        val on = name == draft.layout
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(if (on) c.raised else c.surface, 14f, if (on) c.accent else c.line, if (on) 2 else 1)
+            setPadding(dpi(14), dpi(10), dpi(14), dpi(10))
+            isClickable = true
+            contentDescription = "$name letter layout" + if (on) ", in use" else ""
+            setOnClickListener {
+                if (draft.layout != name) {
+                    draft = draft.copy(layout = name)
+                    LetterLayout.current = name
+                    snack("Typing in $name on every keyboard")
+                }
+            }
+        }
+        val top = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        card.addView(top)
+        top.addView(text(name, 20f, c.text, bold = true).apply { letterSpacing = 0.04f }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (on) top.addView(text("IN USE", 11f, c.accentText, bold = true).apply {
+            background = rounded(c.accent, 6f)
+            setPadding(dpi(8), dpi(2), dpi(8), dpi(2))
+            letterSpacing = 0.05f
+        })
+        card.addView(text(LetterLayout.countries(name), 12f, c.muted).apply {
+            setLineSpacing(0f, 1.15f); maxLines = 2
+        }, lp(MATCH, WRAP, top = 4))
+
+        // the letter rows, on a dark panel; letters in a different place from QWERTY in orange
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(0xFF0E1116.toInt(), 9f, 0xFF2A2F37.toInt())
+            setPadding(dpi(6), dpi(6), dpi(6), dpi(6))
+        }
+        card.addView(panel, lp(MATCH, WRAP, top = 8))
+        val qwerty = LetterLayout.rows("QWERTY")
+        LetterLayout.rows(name).forEachIndexed { r, row ->
+            val line = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dpi(listOf(0, 9, 22)[r]), 0, 0, 0)
+            }
+            panel.addView(line, lp(MATCH, dpi(22), top = if (r == 0) 0 else 3))
+            row.forEachIndexed { i, ch ->
+                val moved = ch != qwerty[r][i]
+                line.addView(text(ch.uppercaseChar().toString(), 11f, if (moved) 0xFFF2A93B.toInt() else 0xFFE6EDF3.toInt(), bold = true).apply {
+                    gravity = Gravity.CENTER
+                    background = rounded(if (moved) 0xFF3A2A10.toInt() else 0xFF222933.toInt(), 4f)
+                }, LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (i > 0) leftMargin = dpi(3) })
+            }
+            // keep the keys the same width on every row
+            repeat(10 - row.length) { line.addView(View(activity), LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(3) }) }
+        }
+        card.addView(text(LetterLayout.note(name), 11f, c.muted).apply { setLineSpacing(0f, 1.15f) }, lp(MATCH, WRAP, top = 8))
+        return card
+    }
+
+    // ---------------- Moving the Sym symbols (3.17) ----------------
+    // The keyboard full size on the Sym layer. Drag a symbol onto another number or letter key to swap them;
+    // each symbol takes its own key and legend colours with it. Copy places… takes another keyboard's layout.
+
+    private fun moveBox() {
+        val p = ed
+        checkpoint()                                // the whole session is one step for Settings' Undo
+        val startSym = p.colours.sym.clone()
+        val steps = ArrayList<KeyColours>()         // Undo inside the box
+        val d = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen)
+        val box = FrameLayout(activity)
+        val kv = KeyboardView(activity).apply {
+            theme = if (p.dark) Theme.DARK else Theme.LIGHT
+            colours = p.colours
+            statusDot = 1
+            moveMode = true
+            haptics = false
+            setPreviewState(shift = false, capsOn = false, ctrl = false, sym = true)
+        }
+        box.addView(kv, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // the bar across the top
+        val bar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(0xF5161B22.toInt(), 12f, 0xFFF2A93B.toInt())
+            setPadding(dpi(14), 0, dpi(6), 0)
+            elevation = dp(6f)
+        }
+        box.addView(bar, FrameLayout.LayoutParams(MATCH, dpi(48), Gravity.TOP).apply {
+            leftMargin = dpi(28); rightMargin = dpi(28); topMargin = dpi(10)
+        })
+        val words = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        bar.addView(words, LinearLayout.LayoutParams(0, WRAP, 1f))
+        words.addView(text("Moving symbols · ${p.name}", 14f, 0xFFE6EDF3.toInt(), bold = true).apply {
+            isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val count = text("", 11f, 0xFF9AA7B7.toInt()).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END }
+        words.addView(count)
+        fun moveBtn(label: String, filled: Boolean, click: () -> Unit) = text(label, 12f, if (filled) 0xFF1A1205.toInt() else 0xFFE6EDF3.toInt(), bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dpi(12), 0, dpi(12), 0)
+            background = if (filled) rounded(0xFFF2A93B.toInt(), 8f) else rounded(0, 8f, 0xFF2C3540.toInt())
+            isClickable = true
+            contentDescription = label
+            setOnClickListener { click() }
+        }
+        val undoV = moveBtn("Undo", false) {}
+        fun refresh() {
+            val n = p.colours.symMoved()
+            count.text = if (n == 0) "Drag a symbol onto another key to swap them"
+                else "$n ${if (n == 1) "key" else "keys"} not in the original place · drag again to keep going"
+            undoV.alpha = if (steps.isEmpty()) 0.35f else 1f
+            undoV.isEnabled = steps.isNotEmpty()
+            kv.invalidate()
+        }
+        fun change(fn: () -> Unit) {
+            steps.add(p.colours.copy())
+            fn()
+            commit()
+            refresh()
+        }
+        kv.onMoveSwap = { a, b -> change { p.colours.swapSym(a, b) } }
+        undoV.setOnClickListener {
+            if (steps.isNotEmpty()) {
+                val last = steps.removeAt(steps.size - 1)
+                p.colours = last
+                kv.colours = last
+                commit()
+                refresh()
+            }
+        }
+        bar.addView(moveBtn("Copy places…", false) {
+            copyPlacesBox(p) { src ->
+                change { p.colours.placeSyms(src.colours.sym) }
+                android.widget.Toast.makeText(activity, "Copied symbol places from ${src.name} · colours stay ${p.name}'s", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(WRAP, dpi(34)).apply { leftMargin = dpi(8) })
+        bar.addView(moveBtn("Reset", false) {
+            if (p.colours.symMoved() > 0) change { p.colours.placeSyms(KeyColours.DEFAULT_SYM.toCharArray()) }
+        }, LinearLayout.LayoutParams(WRAP, dpi(34)).apply { leftMargin = dpi(8) })
+        bar.addView(undoV, LinearLayout.LayoutParams(WRAP, dpi(34)).apply { leftMargin = dpi(8) })
+        bar.addView(moveBtn("Done moving", true) { d.dismiss() }, LinearLayout.LayoutParams(WRAP, dpi(36)).apply { leftMargin = dpi(8) })
+        refresh()
+
+        d.setContentView(box)
+        d.setOnShowListener { hideBarsFn?.invoke(d) }
+        d.setOnDismissListener {
+            // nothing changed: forget the Undo step this box made
+            if (p.colours.sym.contentEquals(startSym) && steps.isEmpty() && undoStack.isNotEmpty()) undoStack.removeAt(undoStack.size - 1)
+            render()
+        }
+        d.show()
+    }
+
+    /** Pick another keyboard whose symbol places to copy. */
+    private fun copyPlacesBox(target: Profile, done: (Profile) -> Unit) {
+        val others = profs.filter { it.id != target.id }
+        if (others.isEmpty()) return
+        var dlg: Dialog? = null
+        var pick: Profile? = null
+        val box = popupBox("Copy symbol places from…",
+            "Only where the symbols sit is copied. Every symbol keeps its key and legend colours from ${target.name}.")
+        val gridScroll = ScrollView(activity)
+        val rows = (others.size + 1) / 2
+        box.addView(gridScroll, lp(MATCH, dpi(minOf(rows, 3) * 52 - 6), top = 10))
+        val grid = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        gridScroll.addView(grid, FrameLayout.LayoutParams(MATCH, WRAP))
+        val okBtn = button("Copy places", filled = true) {}
+        fun draw() {
+            grid.removeAllViews()
+            var line: LinearLayout? = null
+            others.forEachIndexed { i, o ->
+                if (i % 2 == 0) {
+                    val l = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    line = l
+                    grid.addView(l, lp(MATCH, dpi(46), top = if (i == 0) 0 else 6))
+                }
+                val on = pick?.id == o.id
+                val n = o.colours.symMoved()
+                val chip = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dpi(8), 0, dpi(8), 0)
+                    background = rounded(if (on) c.raised else c.bg, 9f, if (on) c.accent else c.line, if (on) 2 else 1)
+                    isClickable = true
+                    contentDescription = "Copy from ${o.name}" + if (on) ", chosen" else ""
+                    setOnClickListener { pick = o; draw() }
+                }
+                chip.addView(miniKeys(o), LinearLayout.LayoutParams(WRAP, dpi(28)))
+                val w = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(8), 0, 0, 0) }
+                chip.addView(w, LinearLayout.LayoutParams(0, WRAP, 1f))
+                w.addView(text(o.name, 13f, c.text, bold = true).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
+                w.addView(text(o.typeName() + " · " + (if (n == 0) "original places" else "$n keys moved"), 11f, c.muted))
+                line!!.addView(chip, LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (i % 2 == 1) leftMargin = dpi(6) })
+            }
+            if (others.size % 2 == 1) line!!.addView(View(activity), LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(6) })
+            okBtn.alpha = if (pick == null) 0.4f else 1f
+        }
+        draw()
+        val buttons = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        box.addView(buttons, lp(MATCH, WRAP, top = 12))
+        buttons.addView(button("Cancel", filled = false) { dlg?.dismiss() })
+        okBtn.setOnClickListener {
+            val src = pick ?: return@setOnClickListener
+            dlg?.dismiss()
+            done(src)
+        }
+        buttons.addView(okBtn, LinearLayout.LayoutParams(WRAP, dpi(44)).apply { leftMargin = dpi(10) })
+        dlg = popup(box, typing = false, widthDp = 560)
     }
 
 }

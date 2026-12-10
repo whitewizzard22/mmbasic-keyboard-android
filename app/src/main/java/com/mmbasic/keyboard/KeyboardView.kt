@@ -61,6 +61,8 @@ class Look(
     val gearIcon: Boolean = false,       // Del while Ctrl is held: the settings gear
     val outline: Boolean = false,        // settings preview: dashed outline on the keys being coloured
     val ticked: Boolean = false,         // settings preview: solid ring on keys picked to colour together
+    val corner: String = "",             // move mode: the key's own letter or digit, small, top-left
+    val cornerColor: Int = 0,
 )
 
 class Theme(
@@ -281,15 +283,23 @@ class KeyboardView(context: Context) : View(context) {
     var lastSent = "Nothing sent yet"
         private set
 
-    // Sym layer: one symbol per key, covering every printable ASCII symbol
-    private val symLetters = mapOf(
-        'q' to '`', 'w' to '~', 'e' to '|', 'r' to '\\', 't' to '[', 'y' to ']', 'u' to '{', 'i' to '}', 'o' to '<', 'p' to '>',
-        'a' to ';', 's' to ':', 'd' to '\'', 'f' to '"', 'g' to '=', 'h' to '+', 'j' to '-', 'k' to '_', 'l' to '?',
-        'z' to ',', 'x' to '.', 'c' to '/', 'v' to '%', 'b' to '&', 'n' to '*', 'm' to '@',
-    )
-    private val symDigits = mapOf(
-        '1' to '!', '2' to '@', '3' to '#', '4' to '$', '5' to '%', '6' to '^', '7' to '&', '8' to '*', '9' to '(', '0' to ')',
-    )
+    // Sym layer: one symbol per number / letter key; each keyboard keeps its own (KeyColours.sym, 3.17)
+    private fun symCode(id: String): Int? = colours.symOf(id).firstOrNull()?.code
+
+    // ---- move mode (Settings › Move symbols, 3.17): drag a Sym symbol from one key to another ----
+    /** The Sym layer full size; dragging swaps symbols instead of typing. */
+    var moveMode = false
+    /** Called when a drag ends on another key: swap the symbols of these two keys. */
+    var onMoveSwap: ((String, String) -> Unit)? = null
+    private var moveFrom: String? = null
+    private var moveOver: String? = null
+
+    /** In move mode, which key's symbol a key shows while a drag is under way. */
+    private fun shownSlot(id: String): String {
+        val f = moveFrom ?: return id
+        val o = moveOver ?: return id
+        return when (id) { f -> o; o -> f; else -> id }
+    }
 
     private fun isOn(m: Mod) = holds.containsKey(m)
 
@@ -374,6 +384,7 @@ class KeyboardView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (moveMode) { moveTouch(e); return true }
         if (previewMode) { previewTouch(e); return true }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -390,6 +401,42 @@ class KeyboardView(context: Context) : View(context) {
         }
         invalidate()
         return true
+    }
+
+    /**
+     * Move mode: press a number or letter key and drag. The key under the finger swaps with the one being carried;
+     * sliding on puts that one back and swaps the next. Lifting on a key keeps that swap; lifting anywhere else
+     * changes nothing.
+     */
+    private fun moveTouch(e: MotionEvent) {
+        val x = (e.x - ox) / scale
+        val y = (e.y - oy) / scale
+        fun slotAt(): String? = hitTest(x, y)?.id?.takeIf { it in KeyColours.SLOTS }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val id = slotAt()
+                if (id != null) {
+                    moveFrom = id; moveOver = id
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> if (moveFrom != null) {
+                val o = slotAt()
+                if (o != moveOver) {
+                    moveOver = o
+                    if (o != null && o != moveFrom) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val f = moveFrom
+                val o = moveOver
+                moveFrom = null; moveOver = null
+                if (f != null && o != null && o != f) onMoveSwap?.invoke(f, o)
+            }
+            MotionEvent.ACTION_CANCEL -> { moveFrom = null; moveOver = null }
+        }
+        invalidate()
     }
 
     /** Preview mode: report what was tapped, so Settings can open its colours. */
@@ -727,14 +774,13 @@ class KeyboardView(context: Context) : View(context) {
         val l = layer
         return when (val k = key.kind) {
             is Kind.Letter -> {
-                val up = k.c.uppercaseChar()
                 when (l) {
-                    Layer.SYM -> symLetters[k.c]?.code
-                    Layer.CTRL -> up.code - 64
-                    else -> (if (shifted) up else k.c).code
+                    Layer.SYM -> symCode(key.id)
+                    Layer.CTRL -> LetterLayout.letter(k.c).uppercaseChar().code - 64
+                    else -> LetterLayout.letter(k.c).let { if (shifted) it.uppercaseChar() else it }.code
                 }
             }
-            is Kind.Digit -> if (l == Layer.SYM) symDigits[k.c]?.code else k.c.code
+            is Kind.Digit -> if (l == Layer.SYM) symCode(key.id) else k.c.code
             is Kind.Code -> when {
                 l == Layer.CTRL -> null
                 k.code == 127 && isOn(Mod.SHIFT) -> 160                 // MMBasic Shift-Del
@@ -749,7 +795,7 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     private fun describe(key: KeyDef, code: Int): String = when (val k = key.kind) {
-        is Kind.Letter -> if (layer == Layer.CTRL) "Ctrl-" + k.c.uppercaseChar() else "'" + code.toChar() + "'"
+        is Kind.Letter -> if (layer == Layer.CTRL) "Ctrl-" + LetterLayout.letter(k.c).uppercaseChar() else "'" + code.toChar() + "'"
         is Kind.Digit -> "'" + code.toChar() + "'"
         is Kind.FKey -> (if (isOn(Mod.SHIFT)) "Shift-F${k.n}" else "F${k.n}") + " ($code)"
         is Kind.Code -> if (code == 160) "Shift-Del (160)" else k.label
@@ -825,15 +871,16 @@ class KeyboardView(context: Context) : View(context) {
 
         when (kind) {
             is Kind.Letter -> {
-                val up = kind.c.uppercaseChar()
+                val ch = LetterLayout.letter(kind.c)        // QWERTY, QWERTZ or AZERTY
+                val up = ch.uppercaseChar()
                 label = when (l) {
-                    Layer.SYM -> (symLetters[kind.c] ?: ' ').toString()
+                    Layer.SYM -> colours.symOf(key.id)
                     Layer.CTRL -> "^$up"
-                    else -> (if (shifted) up else kind.c).toString()
+                    else -> (if (shifted) up else ch).toString()
                 }
             }
             is Kind.Digit -> label = when (l) {
-                Layer.SYM -> (symDigits[kind.c] ?: ' ').toString()
+                Layer.SYM -> colours.symOf(key.id)
                 Layer.CTRL -> "^${kind.c}"
                 else -> kind.c.toString()
             }
@@ -888,6 +935,24 @@ class KeyboardView(context: Context) : View(context) {
             is Kind.Panel -> return null
         }
 
+        if (moveMode) {
+            // Only the number and letter keys move: they show the symbol being carried or swapped;
+            // everything else is dimmed right down.
+            if (key.id in KeyColours.SLOTS) {
+                val src = shownSlot(key.id)
+                val sc = colours.symColours(src)
+                val i = KeyColours.SLOTS.indexOf(key.id)
+                val own = if (kind is Kind.Letter) LetterLayout.letter(kind.c).uppercaseChar().toString() else key.id.substring(1)
+                val moved = colours.sym[i] != KeyColours.DEFAULT_SYM[i]
+                val carried = moveFrom != null && key.id == (moveOver ?: moveFrom)
+                val displaced = moveFrom != null && moveOver != null && moveOver != moveFrom && key.id == moveFrom
+                return Look(frame, colours.symOf(src), 24f, false, sc[0], sc[1], 1f, radii, true, null, true,
+                    outline = displaced, ticked = carried,
+                    corner = own, cornerColor = if (moved) 0xFFF2A93B.toInt() else KeyColours.mix(sc[1], sc[0], 0.55f))
+            }
+            return Look(frame, label, size, false, bg, fg, 0.28f, radii, shadow, dot, false, shiftIcon, iconFilled, bkspIcon,
+                gearIcon = gearIcon)
+        }
         if (down && !isEnter && !held) bg = pressedOf(bg, fg)
         val outline = previewOutline?.invoke(target.first, target.second) ?: false
         val ticked = previewTicked?.invoke(target.first, target.second) ?: false
@@ -978,6 +1043,14 @@ class KeyboardView(context: Context) : View(context) {
             text.color = alpha(k.fg, k.opacity)
             val fm = text.fontMetrics
             c.drawText(k.label, k.frame.centerX(), k.frame.centerY() - (fm.ascent + fm.descent) / 2f, text)
+        }
+        if (k.corner.isNotEmpty()) {
+            text.typeface = medium
+            text.textSize = 10f
+            text.color = k.cornerColor
+            text.textAlign = Paint.Align.LEFT
+            c.drawText(k.corner, k.frame.left + 5f, k.frame.top + 12f, text)
+            text.textAlign = Paint.Align.CENTER
         }
         if (k.shiftIcon) drawShiftArrow(c, k)
         if (k.bkspIcon) drawBackspace(c, k)

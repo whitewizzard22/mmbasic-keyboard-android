@@ -16,6 +16,8 @@ package com.mmbasic.keyboard
  * layerGroups / layerSingles: colours used while Sym ("sym") or Ctrl ("ctrl") is held, for a whole
  *   group or for single keys, as [key colour, legend colour]. 0 means "same as Normal" for that part;
  *   anything not set uses the normal colours. The settings cog is Del on the Ctrl layer.
+ * sym (3.17): the character each of the 36 number and letter keys types on the Sym layer, in SLOTS order
+ *   (space = blank). Symbols can be moved between keys; their Sym colours move with them.
  */
 class KeyColours(
     val base: HashMap<String, Int>,
@@ -23,6 +25,8 @@ class KeyColours(
     val layerGroups: HashMap<String, HashMap<String, IntArray>>,
     val layerSingles: HashMap<String, LinkedHashMap<String, IntArray>>,
 ) {
+    var sym: CharArray = DEFAULT_SYM.toCharArray()
+
     fun copy(): KeyColours {
         val s = LinkedHashMap<String, IntArray>()
         for ((k, v) in singles) s[k] = v.clone()
@@ -30,8 +34,68 @@ class KeyColours(
         for ((k, v) in layerGroups) { val m = HashMap<String, IntArray>(); for ((a, b) in v) m[a] = b.clone(); lg[k] = m }
         val ls = HashMap<String, LinkedHashMap<String, IntArray>>()
         for ((k, v) in layerSingles) { val m = LinkedHashMap<String, IntArray>(); for ((a, b) in v) m[a] = b.clone(); ls[k] = m }
-        return KeyColours(HashMap(base), s, lg, ls)
+        return KeyColours(HashMap(base), s, lg, ls).also { it.sym = sym.clone() }
     }
+
+    // ---- the Sym layer's symbols (3.17) ----
+
+    /** The symbol a number or letter key types on the Sym layer ("" if blank or not such a key). */
+    fun symOf(id: String): String {
+        val i = SLOTS.indexOf(id)
+        if (i < 0 || sym[i] == ' ') return ""
+        return sym[i].toString()
+    }
+
+    /** What a key shows on a layer: like labelOf, but with this keyboard's own Sym symbols. */
+    fun label(id: String, layer: String?): String = if (layer == "sym" && id in SLOTS) symOf(id) else labelOf(id, layer)
+
+    /** A key's colours on the Sym layer, as [key, legend]. */
+    fun symColours(id: String): IntArray {
+        val g = groupOf(id)
+        val p = pair(g, id)
+        return intArrayOf(keyOn("sym", g, id, p[0]), legendOn("sym", g, id, p[1]))
+    }
+
+    /** Give a key these Sym colours, storing only what differs from what it would have anyway. */
+    private fun setSymColours(id: String, c: IntArray) {
+        val m = layerSingles.getOrPut("sym") { LinkedHashMap() }
+        m.remove(id)
+        val now = symColours(id)
+        if (now[0] == c[0] && now[1] == c[1]) return
+        m[id] = intArrayOf(if (now[0] == c[0]) 0 else c[0], if (now[1] == c[1]) 0 else c[1])
+    }
+
+    /** Swap the symbols on two keys; each symbol takes its key and legend colours with it. */
+    fun swapSym(a: String, b: String) {
+        val i = SLOTS.indexOf(a)
+        val j = SLOTS.indexOf(b)
+        if (i < 0 || j < 0 || i == j) return
+        val ca = symColours(a)
+        val cb = symColours(b)
+        val t = sym[i]; sym[i] = sym[j]; sym[j] = t
+        setSymColours(b, ca)
+        setSymColours(a, cb)
+    }
+
+    /**
+     * Put the symbols where places has them (another keyboard's layout, or the original one).
+     * Every symbol keeps the colours it has on THIS keyboard.
+     */
+    fun placeSyms(places: CharArray) {
+        if (places.size != SLOTS.size) return
+        // this keyboard's colours, by symbol (a symbol may be on more than one key; blanks too)
+        val byChar = HashMap<Char, MutableList<IntArray>>()
+        for ((i, id) in SLOTS.withIndex()) byChar.getOrPut(sym[i]) { ArrayList() }.add(symColours(id))
+        sym = places.clone()
+        for ((i, id) in SLOTS.withIndex()) {
+            val list = byChar[sym[i]]
+            if (list != null && list.isNotEmpty()) setSymColours(id, list.removeAt(0))
+            else layerSingles["sym"]?.remove(id)        // a symbol this keyboard didn't have: its group's colours
+        }
+    }
+
+    /** How many keys have a different symbol from the original layout. */
+    fun symMoved(): Int = SLOTS.indices.count { sym[it] != DEFAULT_SYM[it] }
 
     operator fun get(name: String): Int = base[name] ?: 0xFFFF00FF.toInt()
 
@@ -63,7 +127,7 @@ class KeyColours(
         val types = if (dark) TYPES_DARK else TYPES_LIGHT
         for ((chars, colour) in types) {
             for (id in NKEYS + AKEYS) {
-                val sym = labelOf(id, "sym")
+                val sym = label(id, "sym")
                 if (sym.isNotEmpty() && chars.contains(sym)) m[id] = intArrayOf(m[id]?.get(0) ?: 0, colour)
             }
         }
@@ -74,7 +138,9 @@ class KeyColours(
         val a = base.entries.sortedBy { it.key }.joinToString(",") { it.key + "=" + hex(it.value) }
         val b = singles.entries.joinToString(",") { it.key + "=" + hex(it.value[0]) + "/" + hex(it.value[1]) }
         fun enc(m: Map<String, IntArray>?) = (m ?: emptyMap()).entries.joinToString(",") { it.key + "=" + hex(it.value[0]) + "/" + hex(it.value[1]) }
-        return listOf(a, b, enc(layerGroups["sym"]), enc(layerSingles["sym"]), enc(layerGroups["ctrl"]), enc(layerSingles["ctrl"])).joinToString("|")
+        // 7th part (3.17): the Sym symbols, as 2 hex digits each (they include the separator characters)
+        val g = sym.joinToString("") { String.format("%02X", it.code and 0xFF) }
+        return listOf(a, b, enc(layerGroups["sym"]), enc(layerSingles["sym"]), enc(layerGroups["ctrl"]), enc(layerSingles["ctrl"]), g).joinToString("|")
     }
 
     companion object {
@@ -86,6 +152,9 @@ class KeyColours(
         private val GROUP_KEYS = mapOf("fkey" to FKEYS, "num" to NKEYS, "alpha" to AKEYS, "mod" to MKEYS, "cur" to CKEYS)
 
         fun keysOf(group: String): List<String> = GROUP_KEYS[group] ?: emptyList()
+
+        /** The keys whose Sym symbols can be moved: the number keys, then the letter keys (QWERTY positions). */
+        val SLOTS: List<String> = NKEYS + AKEYS
 
         /** Groups that can have their own colours on the Sym and Ctrl layers. */
         private val LAYER_GROUPS = setOf("fkey", "num", "alpha", "mod", "cur", "enter", "space")
@@ -103,6 +172,11 @@ class KeyColours(
         private val SYM_DIGITS = mapOf(
             '1' to "!", '2' to "@", '3' to "#", '4' to "\$", '5' to "%", '6' to "^", '7' to "&", '8' to "*", '9' to "(", '0' to ")",
         )
+        /** The original Sym symbols, in SLOTS order. */
+        val DEFAULT_SYM: String by lazy {
+            SLOTS.joinToString("") { id -> (if (id[0] == 'd') SYM_DIGITS[id[1]] else SYM_LETTERS[id[1]]) ?: " " }
+        }
+
         private val NAMES = mapOf(
             "Bksp" to "Bksp", "PgUp" to "Pg Up", "PgDn" to "Pg Dn", "STab" to "Shift-Tab",
             "Left" to "←", "Up" to "↑", "Down" to "↓", "Right" to "→",
@@ -115,7 +189,7 @@ class KeyColours(
                 return when (layer) { "sym" -> SYM_DIGITS[c] ?: ""; "ctrl" -> "^$c"; else -> c.toString() }
             }
             if (id.length == 2 && id[0] == 'l' && id[1].isLowerCase()) {
-                val c = id[1]
+                val c = LetterLayout.letter(id[1])           // QWERTY, QWERTZ or AZERTY (Settings › Typing)
                 return when (layer) { "sym" -> SYM_LETTERS[c] ?: ""; "ctrl" -> "^" + c.uppercaseChar(); else -> c.toString() }
             }
             if (id in FKEYS) return if (layer == "ctrl") "^$id" else id
@@ -221,6 +295,9 @@ class KeyColours(
                     readMap(parts[5], d.layerSingles.getValue("ctrl"))
                 }
                 oldCog?.let { cog -> d.layerSingles.getValue("ctrl").getOrPut("Del") { cog } }
+                if (parts.size >= 7 && parts[6].length == SLOTS.size * 2) {
+                    d.sym = CharArray(SLOTS.size) { parts[6].substring(it * 2, it * 2 + 2).toInt(16).toChar() }
+                }
                 d
             } catch (e: Exception) {
                 defaults(dark)

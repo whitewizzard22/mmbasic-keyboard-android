@@ -154,11 +154,13 @@ class MainActivity : Activity() {
             profiles = loaded.profiles,
             liveLight = loaded.liveLight,
             liveDark = loaded.liveDark,
+            layout = prefs.getString("letterLayout", "QWERTY")?.takeIf { it in LetterLayout.NAMES } ?: "QWERTY",
         )
     }
 
     /** The keyboard takes the live Light or Dark profile, whichever Android's dark mode asks for. */
     private fun applyToKeyboard(s: Settings) {
+        LetterLayout.current = s.layout                 // QWERTY, QWERTZ or AZERTY, for every keyboard
         val p = s.live()
         keyboard.theme = if (p.dark) Theme.DARK else Theme.LIGHT
         keyboard.colours = p.colours
@@ -181,6 +183,7 @@ class MainActivity : Activity() {
                 prefs.edit()
                     .putString("host", s.host)
                     .putInt("port", s.port)
+                    .putString("letterLayout", s.layout)
                     .apply()
                 ProfileStore.save(prefs, s.profiles, s.liveLight, s.liveDark)
                 applyToKeyboard(s)
