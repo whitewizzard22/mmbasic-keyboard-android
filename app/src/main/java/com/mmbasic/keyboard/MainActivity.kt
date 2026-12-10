@@ -33,6 +33,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(applicationContext)                               // 3.19: record why the app closes
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)   // stay awake while typing
         if (Build.VERSION.SDK_INT >= 28) {
             window.attributes.layoutInDisplayCutoutMode =
@@ -66,6 +67,34 @@ class MainActivity : Activity() {
         watchWifi()
         link.start()
         pollBusy()
+        main.postDelayed({ showCrashReport() }, 600)
+    }
+
+    /** 3.19: if the app closed unexpectedly last time, say why (once), with a Copy button. */
+    private fun showCrashReport() {
+        if (isFinishing) return
+        val report: String = (try { CrashLog.takeReport(this) } catch (t: Throwable) { null }) ?: return
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val text = android.widget.TextView(this).apply {
+            setText(report)
+            textSize = 12f
+            setTextIsSelectable(true)
+            setPadding(pad, pad, pad, pad)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(text) }
+        val d = android.app.AlertDialog.Builder(this)
+            .setTitle("The app closed unexpectedly last time")
+            .setView(scroll)
+            .setPositiveButton("Copy") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("MMBasic Keys crash report", report))
+                android.widget.Toast.makeText(this, "Report copied", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .create()
+        d.setOnDismissListener { goFullScreen() }
+        d.show()
+        hideBars(d.window)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
