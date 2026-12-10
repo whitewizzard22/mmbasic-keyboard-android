@@ -312,20 +312,12 @@ class SettingsScreen(
         return bar
     }
 
-    /** ‹ Keyboards, the keyboard's name, Colours | Feel, Undo and Try it. */
+    /** The keyboard's name, Colours | Feel, Undo, Try it and Done (back to the lists). */
     private fun editorBar(): View {
         val p = ed
         val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(text("‹  Keyboards", 14f, c.text, bold = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(dpi(12), 0, dpi(14), 0)
-            background = rounded(c.raised, 10f, c.line)
-            isClickable = true
-            contentDescription = "Back to the keyboards"
-            setOnClickListener { backToList() }
-        }, LinearLayout.LayoutParams(WRAP, dpi(40)))
         val who = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(who, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dpi(12) })
+        bar.addView(who, LinearLayout.LayoutParams(0, WRAP, 1f))
         who.addView(miniKeys(p), LinearLayout.LayoutParams(WRAP, dpi(28)))
         who.addView(text(p.name, 18f, c.text, bold = true).apply {
             isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
@@ -344,6 +336,8 @@ class SettingsScreen(
             contentDescription = "Try ${p.name} full size"
             setOnClickListener { showFullPreview(p) }
         }, LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(8) })
+        // Done, in the same place as on the Keyboards page: back to the lists (changes are already saved)
+        bar.addView(button("Done", filled = true) { backToList() }, LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(10) })
         return bar
     }
 
