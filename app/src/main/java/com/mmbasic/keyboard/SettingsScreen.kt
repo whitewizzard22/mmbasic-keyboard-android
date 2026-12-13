@@ -1725,8 +1725,6 @@ class SettingsScreen(
                     override fun onStartTrackingTouch(sb: SeekBar?) {}
                     override fun onStopTrackingTouch(sb: SeekBar?) {}
                 })
->>>>
-
                 liveHooks.add {
                     val v = getCol(curPart())
                     val value = channel(v, ch)
