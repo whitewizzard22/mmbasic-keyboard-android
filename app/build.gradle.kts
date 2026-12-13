@@ -11,8 +11,8 @@ android {
         applicationId = "com.mmbasic.keyboard"
         minSdk = 26
         targetSdk = 34
-        versionCode = 48
-        versionName = "3.27"
+        versionCode = 49
+        versionName = "3.28"
     }
 
     // A fixed key, so each new build installs over the previous one
