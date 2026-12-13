@@ -109,6 +109,17 @@ class KeyColours(
         return intArrayOf(if (on != 0) on else get("lockK"), if (off != 0) off else get("lockL"))
     }
 
+    /** A status corner colour (3.27): set by hand, or automatic against bg (normally the outer border). */
+    fun statusOf(id: String, bg: Int = get("outside")): Int {
+        val own = base["${id}K"] ?: 0
+        return if (own != 0) own else autoStatus(id, bg)
+    }
+
+    fun statusOwn(id: String): Boolean = (base["${id}K"] ?: 0) != 0
+
+    /** The status corner's backing patch: 0 automatic, 1 always, 2 never. */
+    val statusPatch: Int get() = (base["stPatchK"] ?: 0).coerceIn(0, 2)
+
     /** True if a modifier's lock light has colours of its own. */
     fun lightOwn(name: String): Boolean = (base["lock${name}K"] ?: 0) != 0 || (base["lock${name}L"] ?: 0) != 0
 
@@ -163,7 +174,30 @@ class KeyColours(
         val MKEYS: List<String> = listOf("Esc", "Bksp", "Del", "Shift", "Caps", "Ctrl", "Cursor", "Sym")
         val CKEYS: List<String> = listOf("Home", "End", "PgUp", "PgDn", "Tab", "STab", "Left", "Up", "Down", "Right")
         /** The modifiers that can have a lock light (3.20). */
-        val LIGHT_KEYS: List<String> = listOf("Shift", "Ctrl", "Sym", "Cursor")
+        val LIGHT_KEYS: List<String> = listOf("Shift", "Sym", "Ctrl", "Cursor")
+
+        /**
+         * The status corner (3.27): connection symbol and battery in the outer border, top right.
+         * stOk connected, stTry connecting / keys waiting, stNone no dongle, stText the percentage and battery outline,
+         * stLow battery low, stChg charging. Each is automatic (0) unless set by hand.
+         */
+        val STATUS_KEYS: List<String> = listOf("stOk", "stTry", "stNone", "stText", "stLow", "stChg")
+
+        /** Each status colour's light and dark shade; the one that stands out more against the background is used. */
+        private val STATUS_SHADES = mapOf(
+            "stOk" to intArrayOf(0xFF56D364.toInt(), 0xFF1A7F37.toInt()),
+            "stChg" to intArrayOf(0xFF56D364.toInt(), 0xFF1A7F37.toInt()),
+            "stTry" to intArrayOf(0xFFE3B341.toInt(), 0xFF9A6700.toInt()),
+            "stNone" to intArrayOf(0xFFFF7B72.toInt(), 0xFFB62324.toInt()),
+            "stLow" to intArrayOf(0xFFFF7B72.toInt(), 0xFFB62324.toInt()),
+        )
+
+        /** The automatic colour of a status part on background bg. */
+        fun autoStatus(id: String, bg: Int): Int {
+            if (id == "stText") return if (luminance(bg) < 0.3) 0xFFF0F3F6.toInt() else 0xFF14171C.toInt()
+            val s = STATUS_SHADES[id] ?: return 0xFFFFFFFF.toInt()
+            return if (contrast(s[0], bg) >= contrast(s[1], bg)) s[0] else s[1]
+        }
         private val GROUP_KEYS = mapOf("fkey" to FKEYS, "num" to NKEYS, "alpha" to AKEYS, "mod" to MKEYS, "cur" to CKEYS)
 
         fun keysOf(group: String): List<String> = GROUP_KEYS[group] ?: emptyList()
@@ -259,6 +293,8 @@ class KeyColours(
                 for (id in listOf("Esc", "Bksp", "Del")) singles[id] = intArrayOf(rgb("E9ECF0"), rgb("111418"))
             }
             for (m in LIGHT_KEYS) { b["lock${m}K"] = 0; b["lock${m}L"] = 0 }     // 0 = same as the Lock lights
+            for (s in STATUS_KEYS) b["${s}K"] = 0                                  // 0 = automatic (3.27)
+            b["stPatchK"] = 0                                                      // 0 automatic, 1 always, 2 never
             val lg = HashMap<String, HashMap<String, IntArray>>()
             lg["sym"] = HashMap(); lg["ctrl"] = HashMap()
             val ls = HashMap<String, LinkedHashMap<String, IntArray>>()

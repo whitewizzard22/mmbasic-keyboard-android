@@ -337,12 +337,8 @@ class SettingsScreen(
         }, lp(MATCH, dpi(34)))
         for (n in navItems) {
             if (n.head) {
-                // a heading: a line above, small orange capitals, not a button
-                list.addView(View(activity).apply { setBackgroundColor(c.line) }, lp(MATCH, dpi(1), top = 8))
-                list.addView(text(n.label, 10f, c.accent, bold = true).apply {
-                    letterSpacing = 0.12f
-                    setPadding(dpi(4), 0, 0, 0)
-                }, lp(MATCH, WRAP, top = 5))
+                // between the groups: just a thin line, no words (3.27)
+                list.addView(View(activity).apply { setBackgroundColor(c.line) }, lp(MATCH, dpi(1), top = 7).apply { bottomMargin = dpi(4) })
                 continue
             }
             val on = n.id == sec
@@ -418,7 +414,7 @@ class SettingsScreen(
         "repeat" to ("Delay / Repeat" to "For every keyboard"),
         "layout" to ("Letter layout" to "For every keyboard"),
         "legends" to ("Legends" to "For every keyboard · where the Sym symbol shows"),
-        "mods" to ("Modifier keys" to "For every keyboard · how Shift, Ctrl, Sym and Cursor work"),
+        "mods" to ("Modifier keys" to "For every keyboard · how Shift, Sym, Ctrl and Cursor work"),
         "ctrl" to ("Ctrl keys" to "For every keyboard · what the keys show while Ctrl is on"),
         "conn" to ("Connection" to "Wi-Fi link to the dongle"),
     )
@@ -616,54 +612,64 @@ class SettingsScreen(
         area.addView(text("Like a PC keyboard. Modifier keys and Caps don't repeat.", 12f, c.muted), lp(MATCH, WRAP, top = 10))
     }
 
-    /** Three cards: Single legend, Symbol top-left, Symbol top-right; and a picture of the keyboard with that setting. */
+    /** Three boxes: Single legend, Symbol top-left, Symbol top-right, each with two sample keys. */
     private fun legendsPage(area: LinearLayout) {
+        // Three boxes, like Letter layout: each shows two keys of the live keyboard ("1" and the top-left letter)
+        // with that legend layout, big enough to see clearly (3.25)
         val cards = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        area.addView(cards, lp(MATCH, WRAP))
+        area.addView(cards, lp(MATCH, 0, 1f))
         val names = listOf("Single legend" to "Just the letter or number, as before",
-            "Symbol top-left" to "The Sym symbol small, top-left", "Symbol top-right" to "The Sym symbol small, top-right")
+            "Symbol top-left" to "The Sym symbol small, in the top-left corner",
+            "Symbol top-right" to "The Sym symbol small, in the top-right corner")
         val k = profileById(liveId()).colours
         names.forEachIndexed { i, (name, sub) ->
             val on = feel.legend == i
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
                 background = rounded(if (on) c.raised else c.surface, 12f, if (on) c.accent else c.line, if (on) 2 else 1)
-                setPadding(dpi(10), dpi(8), dpi(10), dpi(8))
+                setPadding(dpi(12), dpi(10), dpi(12), dpi(10))
                 isClickable = true
                 contentDescription = name + if (on) ", in use" else ""
                 setOnClickListener { if (feel.legend != i) setFeel { it.copy(legend = i) } }
             }
-            cards.addView(card, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) leftMargin = dpi(10) })
-            val keys = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-            card.addView(keys, lp(WRAP, dpi(40)))
-            for ((j, id) in listOf("lq", "d1", "d9").withIndex()) {
-                val g = KeyColours.groupOf(id)
-                val pc = k.pair(g, id)
-                val cell = FrameLayout(activity).apply { background = rounded(pc[0], 7f) }
-                cell.addView(text(if (id[0] == 'l') LetterLayout.letter(id[1]).uppercaseChar().toString() else id.substring(1), 17f, pc[1], bold = true).apply {
-                    gravity = Gravity.CENTER
-                    if (i != 0) setPadding(0, dpi(6), 0, 0)
-                }, FrameLayout.LayoutParams(MATCH, MATCH))
-                if (i != 0) cell.addView(text(k.symOf(id), 11f, pc[1], bold = true),
-                    FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or (if (i == 1) Gravity.START else Gravity.END)).apply {
-                        leftMargin = dpi(5); rightMargin = dpi(5); topMargin = dpi(1)
-                    })
-                keys.addView(cell, LinearLayout.LayoutParams(dpi(42), MATCH).apply { if (j > 0) leftMargin = dpi(6) })
+            cards.addView(card, LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (i > 0) leftMargin = dpi(10) })
+            val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            card.addView(head, lp(MATCH, WRAP))
+            head.addView(text(name, 16f, c.text, bold = true), LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (on) head.addView(text("IN USE", 10f, c.accentText, bold = true).apply {
+                background = rounded(c.accent, 5f)
+                setPadding(dpi(6), dpi(2), dpi(6), dpi(2))
+            })
+            // the two keys, on the keyboard's own panel colour
+            val panel = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = rounded(k["panel"], 10f)
             }
-            card.addView(text(name, 14f, c.text, bold = true), lp(MATCH, WRAP, top = 6))
-            card.addView(text(sub, 11f, c.muted).apply { maxLines = 2 }, lp(MATCH, WRAP))
+            card.addView(panel, lp(MATCH, 0, 1f, top = 10))
+            for ((j, id) in listOf("d1", "lq").withIndex()) {
+                val pc = k.pair(KeyColours.groupOf(id), id)
+                val cell = FrameLayout(activity).apply { background = rounded(pc[0], 9f) }
+                val main = if (id[0] == 'l') LetterLayout.letter(id[1]).uppercaseChar().toString() else id.substring(1)
+                cell.addView(text(main, 26f, pc[1], bold = true).apply {
+                    gravity = Gravity.CENTER
+                    if (i != 0) setPadding(0, dpi(8), 0, 0)
+                }, FrameLayout.LayoutParams(MATCH, MATCH))
+                if (i != 0) cell.addView(text(k.symOf(id), 16f, pc[1], bold = true),
+                    FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or (if (i == 1) Gravity.START else Gravity.END)).apply {
+                        leftMargin = dpi(7); rightMargin = dpi(7); topMargin = dpi(2)
+                    })
+                panel.addView(cell, LinearLayout.LayoutParams(dpi(68), dpi(62)).apply { if (j > 0) leftMargin = dpi(8) })
+            }
+            card.addView(text(sub, 12f, c.muted).apply { maxLines = 2 }, lp(MATCH, WRAP, top = 8))
         }
-        // the live keyboard with this setting
-        val pv = makePreview(4f, profileById(liveId()))
-        pv.background = rounded(0, 8f)
-        pv.clipToOutline = true
-        area.addView(pv, lp(MATCH, 0, 1f, top = 10))
         area.addView(text("Letter and number keys only. The small symbol is the one Sym gives that key (it follows moved symbols), in the key's legend colour.", 11f, c.muted).apply {
             setLineSpacing(0f, 1.15f)
-        }, lp(MATCH, WRAP, top = 6))
+        }, lp(MATCH, WRAP, top = 8))
     }
 
-    /** Hold / Tap / Tap ×2 for each modifier, with an All row; and what the lock lights mean. */
+    /** Two fingers / One finger for Shift, Sym, Ctrl and Cursor (keyboard order); and what the lock lights mean. */
     private fun modsPage(area: LinearLayout) {
         val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         area.addView(row, lp(MATCH, 0, 1f))
@@ -673,10 +679,9 @@ class SettingsScreen(
         // One finger = tap it once for the next key, twice to lock it on (mode 2)
         val opts = listOf("Two fingers", "One finger")
         val modeAt = listOf(0, 2)
-        val mods = listOf(Triple(Mod.SHIFT, "Shift", "both ⇧ keys"), Triple(Mod.CTRL, "Ctrl", "both Ctrl keys"),
-            Triple(Mod.SYM, "Sym", "symbol layer"), Triple(Mod.CURSOR, "Cursor", "arrow screen"))
-        val modes = mods.map { if (feel.modeOf(it.first) == 0) 0 else 1 }
-        val same = if (modes.all { it == modes[0] }) modes[0] else -1
+        // in the order they sit on the keyboard (3.26: no All row)
+        val mods = listOf(Triple(Mod.SHIFT, "Shift", "both ⇧ keys"), Triple(Mod.SYM, "Sym", "symbol layer"),
+            Triple(Mod.CTRL, "Ctrl", "both Ctrl keys"), Triple(Mod.CURSOR, "Cursor", "arrow screen"))
         fun modRow(name: String, sub: String, current: Int, picked: (Int) -> Unit): View {
             val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val words = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -686,15 +691,11 @@ class SettingsScreen(
             line.addView(choice(opts, current, 14f) { i -> picked(i) }, LinearLayout.LayoutParams(0, dpi(40), 1f))
             return line
         }
-        left.addView(modRow("All", if (same >= 0) "set together" else "mixed", same) { i ->
-            val v = modeAt[i]
-            setFeel { it.copy(shiftMode = v, ctrlMode = v, symMode = v, cursorMode = v) }
-        }, lp(MATCH, dpi(44)))
-        left.addView(View(activity).apply { setBackgroundColor(c.line) }, lp(MATCH, dpi(1), top = 4))
-        for ((m, name, sub) in mods) {
+        for ((n, t) in mods.withIndex()) {
+            val (m, name, sub) = t
             left.addView(modRow(name, sub, if (feel.modeOf(m) == 0) 0 else 1) { i ->
                 if (feel.modeOf(m) != modeAt[i]) setFeel { it.withMode(m, modeAt[i]) }
-            }, lp(MATCH, dpi(42), top = 4))
+            }, lp(MATCH, dpi(46), top = if (n > 0) 8 else 0))
         }
         left.addView(text("Two fingers: hold it with one finger while tapping the key with another (as before). " +
             "One finger: tap it once for the next key only, twice to lock it on; tap again to unlock.", 11f, c.muted).apply {
@@ -861,8 +862,20 @@ class SettingsScreen(
         Slot("space", "Space bar", "The long key"),
         Slot("hi", "Held key", "Highlight while a modifier is held"),
         Slot("caps", "Caps Lock light", "The dot on the Caps key", labels = "On" to "Off"),
-        Slot("lock", "Lock lights", "On Shift, Ctrl, Sym, Cursor set to One finger", labels = "On" to "Off"),
+        Slot("lock", "Lock lights", "On Shift, Sym, Ctrl, Cursor set to One finger", labels = "On" to "Off"),
     )
+
+    /** The status corner's colours (3.27): one colour each, automatic until set by hand. */
+    private val statusSlots = listOf(
+        Slot("stOk", "Connected", "Connection symbol when connected", two = false),
+        Slot("stTry", "Connecting", "While connecting, or while keys wait", two = false),
+        Slot("stNone", "No dongle", "Crossed-out symbol and words", two = false),
+        Slot("stText", "Text and battery", "The percentage and battery outline", two = false),
+        Slot("stLow", "Battery low", "20% or less", two = false),
+        Slot("stChg", "Charging", "Bolt and battery fill", two = false),
+    )
+
+    private fun isStatus(g: String?) = g != null && g in KeyColours.STATUS_KEYS
 
     /** One modifier's own lock light colours (3.20); "same as Lock lights" until changed. */
     private val lockSlots = KeyColours.LIGHT_KEYS.map {
@@ -934,7 +947,7 @@ class SettingsScreen(
         adding == "cur" || selGroup == "cur" || (selIds?.firstOrNull()?.let { KeyColours.groupOf(it) == "cur" } == true)
 
     private fun curPart(): Int = when {
-        selGroup == "outside" || selGroup == "panel" -> 0
+        selGroup == "outside" || selGroup == "panel" || isStatus(selGroup) -> 0
         else -> part
     }
 
@@ -955,6 +968,7 @@ class SettingsScreen(
         }
         if (g != null) {
             if (isLockSingle(g)) return kc.lightOf(g.removePrefix("lock"))[p]
+            if (isStatus(g)) return kc.statusOf(g)
             return if (g == "outside" || g == "panel") kc[g] else kc[g + (if (p == 0) "K" else "L")]
         }
         if (ids != null) return kc.pair(KeyColours.groupOf(ids[0]), ids[0])[p]
@@ -1021,6 +1035,8 @@ class SettingsScreen(
                 for (id in ids) kc.layerSingles[layer]?.remove(id)
                 selIds = null; selGroup = KeyColours.groupOf(ids[0])
             }
+        } else if (g != null && isStatus(g)) {
+            kc.base[g + "K"] = 0                                  // back to automatic
         } else if (g != null && isLockSingle(g)) {
             kc.base[g + "K"] = 0; kc.base[g + "L"] = 0          // back to the Lock lights' colours
             selGroup = "lock"
@@ -1085,7 +1101,8 @@ class SettingsScreen(
         // ---- right: live preview and shortcuts ----
         val side = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         row.addView(side, LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(16) })
-        val pv = makePreview(6f)
+        // a wider outer border while the status corner is being coloured, so it can be seen
+        val pv = makePreview(if (layer == "n" && isStatus(selGroup)) 18f else 6f)
         pv.onPreviewTap = { g, s -> pickFromPreview(g, s) }
         pv.previewOutline = { g, s -> outlined(g, s) }
         pv.previewTicked = { _, s -> adding != null && s != null && s in picked }
@@ -1097,6 +1114,15 @@ class SettingsScreen(
             cursor = onCursorScreen())
         // the lock lights show on all four modifiers while they are being coloured (lit for On, unlit for Off)
         if (layer == "n" && (selGroup == "lock" || isLockSingle(selGroup))) pv.previewLock = if (part == 0) 2 else 0
+        // the status corner shows the state being coloured
+        if (layer == "n" && isStatus(selGroup)) {
+            when (selGroup) {
+                "stTry" -> pv.statusDot = 0
+                "stNone" -> pv.statusDot = 2
+                "stLow" -> { pv.batteryOverride = 14; pv.chargingOverride = false }
+                "stChg" -> { pv.batteryOverride = 64; pv.chargingOverride = true }
+            }
+        }
         pv.background = rounded(0, 8f)
         pv.clipToOutline = true
         preview = pv
@@ -1247,6 +1273,31 @@ class SettingsScreen(
                             selGroup = ls.id; selIds = null; part = 0; tapped = null; render()
                         }, lp(MATCH, WRAP, top = 4).apply { leftMargin = dpi(18) })
                     }
+                    // the status corner (3.27): connection and battery in the outer border
+                    val auto = KeyColours.STATUS_KEYS.none { kc.statusOwn(it) }
+                    left.addView(listRow("Status corner", if (auto) "Connection and battery · Automatic" else "Connection and battery · some set by hand",
+                        kc["outside"], kc.statusOf("stOk"), "●") {
+                        selGroup = "stOk"; selIds = null; part = 0; tapped = null; render()
+                    }, lp(MATCH, WRAP, top = 6))
+                    for (ss in statusSlots) {
+                        left.addView(listRow(ss.name, if (kc.statusOwn(ss.id)) "Set by hand" else "Automatic", kc["outside"],
+                            kc.statusOf(ss.id), "●") {
+                            selGroup = ss.id; selIds = null; part = 0; tapped = null; render()
+                        }, lp(MATCH, WRAP, top = 4).apply { leftMargin = dpi(18) })
+                    }
+                    val patchNames = listOf("Automatic", "Always", "Never")
+                    left.addView(text("Backing patch: ${patchNames[kc.statusPatch]}  ›", 12f, c.accent, bold = true).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dpi(10), 0, dpi(10), 0)
+                        background = rounded(0, 9f, c.line)
+                        isClickable = true
+                        contentDescription = "Backing patch behind the status corner: ${patchNames[kc.statusPatch]}. Tap to change."
+                        setOnClickListener {
+                            checkpoint()
+                            kc.base["stPatchK"] = (kc.statusPatch + 1) % 3
+                            render()
+                        }
+                    }, lp(MATCH, dpi(34), top = 4).apply { leftMargin = dpi(18) })
                 }
             }
         } else {
@@ -1447,7 +1498,7 @@ class SettingsScreen(
     private fun colourEditor(left: LinearLayout) {
         val g = selGroup
         val ids = selIds
-        val slot = (slots + lockSlots).firstOrNull { it.id == g }
+        val slot = (slots + lockSlots + statusSlots).firstOrNull { it.id == g }
         val title: String
         val sub: String
         if (ids != null) {
@@ -1619,6 +1670,7 @@ class SettingsScreen(
         val resetLabel = when {
             ids != null -> if (layer == "n") "Back to group colour" else "Back to group legend"
             isLockSingle(g) -> if (kc.lightOwn(g!!.removePrefix("lock"))) "Back to group colour" else ""
+            isStatus(g) -> if (kc.statusOwn(g!!)) "Back to automatic" else ""
             layer == "n" -> "Reset"
             else -> ""
         }
@@ -1627,16 +1679,18 @@ class SettingsScreen(
             if (g == "outside" || g == "panel") {
                 contrast.text = ""
             } else {
+                val isStat = isStatus(g) && layer == "n"
                 val isLock = (g == "lock" || isLockSingle(g)) && layer == "n"
                 val isCaps = (g == "caps" && layer == "n") || isLock
                 val r = when {
+                    isStat -> KeyColours.contrast(getCol(0), kc["outside"])    // against the outer border
                     isLock -> KeyColours.contrast(getCol(0), getCol(1))       // lit against unlit: tells them apart
                     isCaps -> KeyColours.contrast(getCol(0), kc.pair("mod", "Caps")[0])
                     else -> KeyColours.contrast(getCol(0), getCol(1))
                 }
                 val good = if (isCaps) 3.0 else 4.5
                 val fair = if (isCaps) 2.0 else 3.0
-                contrast.text = (if (isLock) "On vs off " else if (isCaps) "On vs Caps key " else "Contrast ") + String.format("%.1f:1", r) +
+                contrast.text = (if (isStat) "Vs outer border " else if (isLock) "On vs off " else if (isCaps) "On vs Caps key " else "Contrast ") + String.format("%.1f:1", r) +
                     when { r >= good -> " · clear"; r >= fair -> " · fair"; else -> " · hard to see" }
                 contrast.setTextColor(if (r < fair) 0xFFF85149.toInt() else c.muted)
             }

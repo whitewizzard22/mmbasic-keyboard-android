@@ -231,6 +231,12 @@ object Layout {
 // ---------------- The keyboard view: state, behaviour, drawing, touch ----------------
 
 @SuppressLint("ViewConstructor")
+/** The tablet's or phone's battery (3.27), kept up to date by MainActivity; every keyboard view reads it. */
+object Battery {
+    @Volatile var pct = -1          // -1 = not known yet (nothing shown)
+    @Volatile var charging = false
+}
+
 class KeyboardView(context: Context) : View(context) {
 
     enum class Layer { NORMAL, SHIFT, SYM, CTRL, CURSOR }
@@ -310,6 +316,12 @@ class KeyboardView(context: Context) : View(context) {
     var statusDot = 0   // 0 = connecting, 1 = connected, 2 = offline
         set(v) { field = v; invalidate() }
     var busy = false    // keys waiting for the Pico's confirmation
+    /** How the dongle is reached: 0 Wi-Fi, 1 Bluetooth (3.27; Bluetooth to come). Sets the symbol in the status corner. */
+    var linkType = 0
+        set(v) { field = v; invalidate() }
+    /** Settings previews: show this battery level instead of the real one (-2 = the real one). */
+    var batteryOverride = -2
+    var chargingOverride = false
         set(v) { if (field != v) { field = v; invalidate() } }
 
     private val holds = HashMap<Mod, Hold>()
@@ -317,6 +329,8 @@ class KeyboardView(context: Context) : View(context) {
     private val latched = HashMap<Mod, Int>()
     /** Pointers that typed something: when they lift, one-key modifiers switch off. */
     private val typers = HashSet<Int>()
+    /** Fingers on a Cursor key (Hold mode): either key keeps the Cursor screen until the last finger lifts. */
+    private val cursorFingers = LinkedHashMap<Int, Side>()
     private var caps = false
     private val pressed = HashSet<String>()
     private val pointerKeys = HashMap<Int, String>()
@@ -351,14 +365,18 @@ class KeyboardView(context: Context) : View(context) {
         latched.entries.removeAll { it.value == 1 }
     }
 
-    /** Switch off all tapped modifiers (Settings is opening, etc.). */
+    /** Switch off all tapped modifiers (Settings has closed, etc.), and stop showing the Ctrl layer held for it. */
     fun clearLatches() {
         latched.clear()
+        frozenLayer = null
         invalidate()
     }
 
+    /** While Settings opens, the keyboard keeps showing the Ctrl layer (no flash of the normal keys) (3.24). */
+    private var frozenLayer: Layer? = null
+
     private val layer: Layer
-        get() = when {
+        get() = frozenLayer ?: when {
             isOn(Mod.CURSOR) -> Layer.CURSOR
             isOn(Mod.CTRL) -> Layer.CTRL
             isOn(Mod.SYM) -> Layer.SYM
@@ -451,7 +469,7 @@ class KeyboardView(context: Context) : View(context) {
                     touchMove(e.getPointerId(i), (e.getX(i) - ox) / scale, (e.getY(i) - oy) / scale)
                 }
             }
-            MotionEvent.ACTION_CANCEL -> { stopRepeat(); cancelGearHold(); deadPointers.clear(); holds.clear(); pressed.clear(); pointerKeys.clear(); typers.clear() }
+            MotionEvent.ACTION_CANCEL -> { stopRepeat(); cancelGearHold(); deadPointers.clear(); holds.clear(); pressed.clear(); pointerKeys.clear(); typers.clear(); cursorFingers.clear() }
         }
         invalidate()
         return true
@@ -562,14 +580,20 @@ class KeyboardView(context: Context) : View(context) {
             pressed.add(key.id)
             gearPointer = pointer
             removeCallbacks(gearHold)
-            startPulse(onFraction = 1f, period = 500L)   // a key buzz now, then every 500 ms
+            // a key buzz now, then every 500 ms. These pulses come even with Vibrate off (so it's clear when
+            // Settings is about to open); with Vibrate off there is just no buzz at the first touch.
+            startPulse(onFraction = 1f, period = 500L, force = true, skipFirst = !haptics)
             postDelayed(gearHold, GEAR_HOLD_MS)
             return
         }
         when (val k = key.kind) {
             is Kind.ModKey -> {
                 val mode = modeOf(k.mod)
-                if (mode == 0) {
+                if (mode == 0 && k.mod == Mod.CURSOR) {
+                    // Cursor: every finger on either Cursor key counts; the screen stays until the last one lifts
+                    cursorFingers[pointer] = k.side
+                    if (!holds.containsKey(Mod.CURSOR)) holds[Mod.CURSOR] = Hold(pointer, k.side)
+                } else if (mode == 0) {
                     if (holds.containsKey(k.mod)) return            // the first finger stays in charge
                     holds[k.mod] = Hold(pointer, k.side)
                 } else {
@@ -626,6 +650,11 @@ class KeyboardView(context: Context) : View(context) {
         deadPointers.remove(pointer)
         if (pointer == gearPointer) cancelGearHold()          // lifted too soon: nothing happens
         if (pointer == repeatPointer) stopRepeat()
+        if (cursorFingers.remove(pointer) != null && holds[Mod.CURSOR]?.pointer == pointer) {
+            // the finger holding the Cursor screen lifted: another finger on a Cursor key takes over
+            val next = cursorFingers.entries.firstOrNull()
+            if (next != null) holds[Mod.CURSOR] = Hold(next.key, next.value)
+        }
         holds.entries.removeAll { it.value.pointer == pointer }
         pointerKeys.remove(pointer)?.let { pressed.remove(it) }
         if (typers.remove(pointer)) releaseOneKey()
@@ -690,9 +719,9 @@ class KeyboardView(context: Context) : View(context) {
             // repeating one), play the long buzz a moment later so a late cancel can't swallow
             // it, then open the settings once the long buzz is under way.
             stopPulse()
-            latched.clear()
+            frozenLayer = Layer.CTRL      // stay on the Ctrl keys until Settings covers them (cleared when it closes)
             postDelayed({
-                buzzLong()
+                buzzLong(force = true)
                 postDelayed({ onOpenSettings?.invoke() }, 150L)
             }, 60L)
         } else {
@@ -767,17 +796,19 @@ class KeyboardView(context: Context) : View(context) {
      * Pulsing until stopPulse(). onFraction: each pulse as a share of a key buzz;
      * period: from the start of one pulse to the start of the next, or 0 for a fixed 60 ms gap.
      */
-    private fun startPulse(onFraction: Float = 0.5f, period: Long = 0L) {
-        if (!haptics) return
+    private fun startPulse(onFraction: Float = 0.5f, period: Long = 0L, force: Boolean = false, skipFirst: Boolean = false) {
+        if (!haptics && !force) return
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
         val pct = hapticStrength.coerceIn(10, 100)
         val on = (buzzMs(v) * onFraction).toLong().coerceAtLeast(10L)
         val off = if (period > 0L) (period - on).coerceAtLeast(20L) else 60L
+        // skipFirst: wait one period before the first pulse (the touch itself gives no buzz)
+        val wait = if (skipFirst) (if (period > 0L) period else on + off) else 0L
         val effect = if (v.hasAmplitudeControl()) {
-            VibrationEffect.createWaveform(longArrayOf(0, on, off), intArrayOf(0, (255 * pct / 100).coerceIn(1, 255), 0), 1)
+            VibrationEffect.createWaveform(longArrayOf(wait, on, off), intArrayOf(0, (255 * pct / 100).coerceIn(1, 255), 0), 1)
         } else {
-            VibrationEffect.createWaveform(longArrayOf(0, on, off), 1)
+            VibrationEffect.createWaveform(longArrayOf(wait, on, off), 1)
         }
         pulsing = true
         lastBuzz = android.os.SystemClock.uptimeMillis()
@@ -797,8 +828,8 @@ class KeyboardView(context: Context) : View(context) {
     }
 
     /** One long buzz (five times a key buzz): settings are opening. */
-    private fun buzzLong() {
-        if (!haptics) return
+    private fun buzzLong(force: Boolean = false) {
+        if (!haptics && !force) return
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
         val pct = hapticStrength.coerceIn(10, 100)
@@ -908,9 +939,8 @@ class KeyboardView(context: Context) : View(context) {
                 ticked = previewTicked?.invoke(pTarget.first, pTarget.second) ?: false)
         }
         if (cursorScreen) {
+            // only the two Cursor keys stay, both lit: a finger on either keeps the Cursor screen, so fingers can swap
             if (kind !is Kind.ModKey || kind.mod != Mod.CURSOR) return null
-            val hs = holds[Mod.CURSOR]?.side
-            if (hs != null && kind.side != hs) return null
         }
 
         var frame = cell
@@ -939,7 +969,8 @@ class KeyboardView(context: Context) : View(context) {
         val down = if (isEnter) pressed.contains("enterTop") || pressed.contains("enterBottom") else pressed.contains(key.id)
 
         fun shrinkToModHeight() {
-            val h = (cell.height() * (if (cursorScreen) 0.65f else Layout.MOD_SCALE)).roundToInt().toFloat()
+            // the same height on the Cursor screen as everywhere else, so the Cursor key doesn't shrink when held
+            val h = (cell.height() * Layout.MOD_SCALE).roundToInt().toFloat()
             val cy = cell.centerY()
             frame = RectF(cell.left, cy - h / 2, cell.right, cy + h / 2)
         }
@@ -1003,7 +1034,8 @@ class KeyboardView(context: Context) : View(context) {
                 if (kind.mod == Mod.SHIFT) { shiftIcon = true; iconFilled = h != null || lt != null }
                 if (h != null) {
                     bg = colours["hiK"]; fg = colours["hiL"]; held = true
-                    if (h.side != kind.side) { dim = true; enabled = false }  // the other one: dimmed orange
+                    // the other one: dimmed orange (not Cursor: either Cursor key holds the Cursor screen)
+                    if (h.side != kind.side && kind.mod != Mod.CURSOR) { dim = true; enabled = false }
                 } else if (lt != null) {
                     bg = colours["hiK"]; fg = colours["hiL"]; held = true    // tapped on: both keys show it, either switches it
                 } else if (l != Layer.NORMAL && l != Layer.CURSOR) {
@@ -1100,7 +1132,7 @@ class KeyboardView(context: Context) : View(context) {
             val i = 6f * resources.displayMetrics.density / scale
             canvas.drawRoundRect(panelLeft + i, p.top + i, panelRight - i, p.bottom - i, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, dashPaint(true))
         }
-        drawDot(canvas, t)
+        drawStatus(canvas)
         for (key in Layout.allKeys) {
             val kl = look(key) ?: continue
             drawKey(canvas, kl)
@@ -1318,14 +1350,164 @@ class KeyboardView(context: Context) : View(context) {
         c.drawLine(xc - a, cy + a, xc + a, cy - a, arrowPaint)
     }
 
-    /** Connection dot, inside the panel's top-right corner, above the Del key. */
-    private fun drawDot(c: Canvas, t: Theme) {
-        fill.color = when (statusDot) {
-            1 -> if (busy) t.accent else t.ok   // green connected, amber while keys wait
-            2 -> 0xFFF85149.toInt()              // red: not connected
-            else -> t.accent                     // amber: connecting
+    // ---------------- Status corner (3.27) ----------------
+    // In the outer border above the panel, its right end in line with the panel's right edge:
+    // the connection symbol (Wi-Fi or Bluetooth), then the battery. Colours are worked out against the outer border
+    // (or set by hand per keyboard); a small backing patch goes behind it when even the better shade is hard to see.
+
+    private val stPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val stRect = RectF()
+    private val stPath = Path()
+
+    private fun drawStatus(c: Canvas) {
+        val u = borderU                                   // the border's width in design units
+        if (u < 8f) return
+        val border = colours["outside"]
+        // 0 = connected, 1 = connecting (or keys waiting), 2 = no dongle
+        val link = when (statusDot) { 1 -> if (busy) 1 else 0; 2 -> 2; else -> 1 }
+        val linkId = when (link) { 0 -> "stOk"; 1 -> "stTry"; else -> "stNone" }
+        var bg = border
+        val patchMode = colours.statusPatch
+        val needPatch = patchMode == 1 ||
+            (patchMode == 0 && KeyColours.contrast(colours.statusOf(linkId, border), border) < 3.0)
+        if (needPatch) bg = if (KeyColours.luminance(colours.statusOf(linkId, border)) > 0.3) 0xFF0E1116.toInt() else 0xFFFFFFFF.toInt()
+        val linkCol = colours.statusOf(linkId, bg)
+        val textCol = colours.statusOf("stText", bg)
+        val dimCol = alpha(textCol, 0.35f)
+        val pct = if (batteryOverride >= -1) batteryOverride else Battery.pct
+        val charging = if (batteryOverride >= -1) chargingOverride else Battery.charging
+        val low = pct in 0..20 && !charging
+        val batCol = when { charging -> colours.statusOf("stChg", bg); low -> colours.statusOf("stLow", bg); else -> textCol }
+
+        val cy = Layout.panelRect.top - u / 2f
+        val bh = u * 0.44f                                // battery body height
+        val bw = bh * 2f
+        val nubW = bh * 0.2f
+        val nubH = bh * 0.45f
+        val textSize = u * 0.46f
+        val gap = u * 0.16f
+        val bigGap = u * 0.42f
+        val sw = u * 0.62f                                // link symbol width
+        stPaint.textSize = textSize
+        stPaint.typeface = boldFace
+        val pctText = if (pct >= 0) "$pct%" else ""
+        val pctW = stPaint.measureText(pctText)
+        val boltW = bh * 0.62f
+        val word = if (link == 2) "No dongle" else ""
+        val wordW = if (word.isNotEmpty()) stPaint.measureText(word) else 0f
+
+        // Lay out right to left from the panel's right edge
+        var x = panelRight
+        val nubR = x
+        val bodyR = x - nubW
+        val bodyL = bodyR - bw
+        val pctR = bodyL - gap
+        val boltR = pctR - pctW - gap * 0.6f
+        x = if (pct >= 0) (if (charging) boltR - boltW else pctR - pctW) - bigGap else x
+        val symR = x
+        val symW = if (linkType == 1) sw * 0.62f else sw
+        val symL = symR - symW
+        val wordR = symL - gap
+        val leftEdge = if (word.isNotEmpty()) wordR - wordW else symL
+
+        if (needPatch) {
+            stPaint.style = Paint.Style.FILL
+            stPaint.color = alpha(bg, 0.92f)
+            stRect.set(leftEdge - u * 0.25f, cy - u * 0.38f, panelRight + u * 0.2f, cy + u * 0.38f)
+            c.drawRoundRect(stRect, u * 0.25f, u * 0.25f, stPaint)
         }
-        c.drawCircle(panelRight - 14f, Layout.panelRect.top + 9.5f, 4.5f, fill)
+
+        // Battery
+        if (pct >= 0) {
+            stLine.strokeWidth = bh * 0.14f
+            stLine.color = if (low) batCol else textCol
+            stRect.set(bodyL, cy - bh / 2f, bodyR, cy + bh / 2f)
+            c.drawRoundRect(stRect, bh * 0.22f, bh * 0.22f, stLine)
+            stPaint.style = Paint.Style.FILL
+            stPaint.color = if (low) batCol else textCol
+            stRect.set(bodyR + stLine.strokeWidth * 0.2f, cy - nubH / 2f, nubR, cy + nubH / 2f)
+            c.drawRoundRect(stRect, nubW * 0.4f, nubW * 0.4f, stPaint)
+            val inset = stLine.strokeWidth * 1.4f
+            val fullW = (bodyR - bodyL) - inset * 2f
+            stPaint.color = batCol
+            stRect.set(bodyL + inset, cy - bh / 2f + inset, bodyL + inset + fullW * (pct.coerceIn(0, 100) / 100f).coerceAtLeast(0.06f), cy + bh / 2f - inset)
+            c.drawRoundRect(stRect, bh * 0.1f, bh * 0.1f, stPaint)
+            // percentage
+            stPaint.color = if (low) batCol else textCol
+            stPaint.textAlign = Paint.Align.RIGHT
+            val fm = stPaint.fontMetrics
+            c.drawText(pctText, pctR, cy - (fm.ascent + fm.descent) / 2f, stPaint)
+            if (charging) {
+                // a bolt
+                stPaint.color = batCol
+                val bt = cy - bh * 0.62f
+                val bb = cy + bh * 0.62f
+                val l = boltR - boltW
+                stPath.reset()
+                stPath.moveTo(l + boltW * 0.62f, bt)
+                stPath.lineTo(l, cy + bh * 0.08f)
+                stPath.lineTo(l + boltW * 0.42f, cy + bh * 0.08f)
+                stPath.lineTo(l + boltW * 0.32f, bb)
+                stPath.lineTo(boltR, cy - bh * 0.12f)
+                stPath.lineTo(l + boltW * 0.58f, cy - bh * 0.12f)
+                stPath.close()
+                c.drawPath(stPath, stPaint)
+            }
+        }
+
+        // Connection symbol
+        stLine.strokeWidth = sw * 0.12f
+        if (linkType == 1) {
+            // Bluetooth rune
+            val h = sw * 0.95f
+            val top = cy - h / 2f
+            val bot = cy + h / 2f
+            val mx = (symL + symR) / 2f
+            stLine.color = if (link == 2) dimCol else linkCol
+            stPath.reset()
+            stPath.moveTo(symL, top + h * 0.28f)
+            stPath.lineTo(symR, top + h * 0.72f)
+            stPath.lineTo(mx, bot)
+            stPath.lineTo(mx, top)
+            stPath.lineTo(symR, top + h * 0.28f)
+            stPath.lineTo(symL, top + h * 0.72f)
+            c.drawPath(stPath, stLine)
+            if (link == 1) {
+                stPaint.style = Paint.Style.FILL
+                stPaint.color = linkCol
+                c.drawCircle(symL - sw * 0.16f, cy, sw * 0.07f, stPaint)
+                c.drawCircle(symR + sw * 0.16f, cy, sw * 0.07f, stPaint)
+            }
+        } else {
+            // Wi-Fi: three curves and a dot; connecting dims the outer curve, no dongle dims them all
+            val r3 = sw / 2f
+            val cx = (symL + symR) / 2f
+            val base = cy + r3 * 0.55f
+            val radii = floatArrayOf(r3 * 0.36f, r3 * 0.68f, r3)
+            for ((i, r) in radii.withIndex()) {
+                stLine.color = when {
+                    link == 2 -> dimCol
+                    link == 1 && i == 2 -> dimCol
+                    else -> linkCol
+                }
+                stRect.set(cx - r, base - r, cx + r, base + r)
+                c.drawArc(stRect, 225f, 90f, false, stLine)
+            }
+            stPaint.style = Paint.Style.FILL
+            stPaint.color = if (link == 2) dimCol else linkCol
+            c.drawCircle(cx, base, sw * 0.07f, stPaint)
+        }
+        if (link == 2) {
+            // crossed out, with the words
+            stLine.color = linkCol
+            c.drawLine(symL, cy - sw * 0.42f, symR, cy + sw * 0.42f, stLine)
+            stPaint.color = linkCol
+            stPaint.textAlign = Paint.Align.RIGHT
+            val fm = stPaint.fontMetrics
+            c.drawText(word, wordR, cy - (fm.ascent + fm.descent) / 2f, stPaint)
+        }
+        stPaint.textAlign = Paint.Align.LEFT
     }
 
     /** A settings cog: eight square-cut teeth and a hole, `outer` = radius to the tooth tips. */

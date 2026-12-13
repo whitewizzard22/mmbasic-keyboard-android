@@ -1,7 +1,11 @@
 package com.mmbasic.keyboard
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
@@ -30,6 +34,20 @@ class MainActivity : Activity() {
     private var linkHost = ""          // the address the link is using now
     private var linkPort = 0
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+
+    // 3.27: the battery level and charging, shown in the status corner (no permission needed)
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { readBattery(i) }
+    }
+
+    private fun readBattery(i: Intent) {
+        val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        Battery.pct = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else -1
+        Battery.charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        if (::keyboard.isInitialized) keyboard.invalidate()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,6 +85,11 @@ class MainActivity : Activity() {
         watchWifi()
         link.start()
         pollBusy()
+        try {
+            registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { readBattery(it) }
+        } catch (t: Throwable) {
+            // no battery reading: the status corner just shows the connection
+        }
         main.postDelayed({ showCrashReport() }, 600)
     }
 
@@ -114,6 +137,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(batteryReceiver) } catch (t: Throwable) { }
         link.stop()
         wifiCallback?.let {
             (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it)
