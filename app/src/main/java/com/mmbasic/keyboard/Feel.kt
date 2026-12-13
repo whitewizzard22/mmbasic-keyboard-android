@@ -7,8 +7,8 @@ import android.content.SharedPreferences
  * (Until 3.19 vibration and key repeat belonged to each keyboard.)
  *
  * legend: 0 single legend, 1 the Sym symbol small in the top-left corner, 2 top-right (letter and number keys).
- * Modifier modes: 0 Hold (hold it while tapping a key), 1 Tap (on for the next key only),
- *   2 Tap ×2 (once for the next key, twice to lock on, once more to unlock).
+ * Modifier modes: 0 Two fingers (hold it while tapping a key), 2 One finger (once for the next key, twice to lock
+ *   on, once more to unlock). 1 (Tap, next key only, no lock) is no longer offered (3.23) but still works.
  * Ctrl legends: whether letter, number and function keys show ^ while Ctrl is on; letters in upper case always,
  *   or following Shift / Caps.
  */
@@ -51,7 +51,8 @@ object FeelStore {
             return Feel(vibrate = inUse.vibrate, intensity = inUse.intensity.coerceIn(10, 100),
                 repeatDelay = inUse.repeatDelay, repeatRate = inUse.repeatRate)
         }
-        fun mode(k: String) = prefs.getInt(k, 0).coerceIn(0, 2)
+        // 0 Two fingers (hold), 2 One finger (tap; twice locks). The plain "Tap" (1) of 3.20 is now One finger.
+        fun mode(k: String) = if (prefs.getInt(k, 0) == 0) 0 else 2
         return Feel(
             vibrate = prefs.getBoolean("fVibrate", true),
             intensity = prefs.getInt("fIntensity", 70).coerceIn(10, 100),

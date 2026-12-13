@@ -100,6 +100,18 @@ class SettingsScreen(
     private val delays = listOf(250, 400, 500, 750, 1000)
     private val rates = listOf(10, 15, 20, 30, 40)
 
+    /** A full-screen box covers everything, the camera cut-out edge included, so nothing behind shows (3.23). */
+    private fun coverScreen(d: Dialog) {
+        val w = d.window ?: return
+        w.setLayout(MATCH, MATCH)
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            val a = w.attributes
+            a.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            w.attributes = a
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false)
+    }
+
     fun show(hideBars: (Dialog) -> Unit) {
         hideBarsFn = hideBars
         dialog.setContentView(root)
@@ -116,6 +128,7 @@ class SettingsScreen(
             onClosed()
         }
         dialog.setOnShowListener { hideBars(dialog) }
+        coverScreen(dialog)
         // Back in the editor goes back to the list of keyboards; elsewhere it closes Settings
         dialog.setOnKeyListener { _, code, ev ->
             if (code == KeyEvent.KEYCODE_BACK && page == 2) {
@@ -321,22 +334,25 @@ class SettingsScreen(
         list.addView(text("Settings", 18f, c.text, bold = true).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dpi(8), 0, 0, 0)
-        }, lp(MATCH, dpi(36)))
+        }, lp(MATCH, dpi(34)))
         for (n in navItems) {
             if (n.head) {
-                list.addView(text(n.label, 10f, c.muted, bold = true).apply {
-                    letterSpacing = 0.1f
-                    setPadding(dpi(8), 0, 0, 0)
-                }, lp(MATCH, WRAP, top = 10))
+                // a heading: a line above, small orange capitals, not a button
+                list.addView(View(activity).apply { setBackgroundColor(c.line) }, lp(MATCH, dpi(1), top = 8))
+                list.addView(text(n.label, 10f, c.accent, bold = true).apply {
+                    letterSpacing = 0.12f
+                    setPadding(dpi(4), 0, 0, 0)
+                }, lp(MATCH, WRAP, top = 5))
                 continue
             }
             val on = n.id == sec
-            list.addView(text(n.label, 13f, if (on) c.accentText else c.segText, bold = on).apply {
+            // a section: a button with its own box; the one showing is filled orange
+            list.addView(text(n.label, 13f, if (on) c.accentText else c.text, bold = true).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 isSingleLine = true
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(dpi(10), 0, dpi(6), 0)
-                background = if (on) rounded(c.accent, 8f) else null
+                background = if (on) rounded(c.accent, 8f) else rounded(c.surface, 8f, c.line)
                 isClickable = true
                 contentDescription = n.label + if (on) ", showing" else ""
                 setOnClickListener {
@@ -346,7 +362,7 @@ class SettingsScreen(
                         hideSnack(); render()
                     }
                 }
-            }, lp(MATCH, dpi(34), top = 2))
+            }, lp(MATCH, dpi(32), top = 3))
         }
         return scroll
     }
@@ -574,7 +590,7 @@ class SettingsScreen(
     private fun vibratePage(area: LinearLayout) {
         val vib = card()
         area.addView(vib, lp(MATCH, WRAP))
-        vib.addView(switchRow("Vibrate", "A short buzz on each key press, and pulses while Ctrl + Del opens Settings", feel.vibrate) { on ->
+        vib.addView(switchRow("Vibrate", "A short buzz on each key press. Ctrl + Del (opening Settings) always pulses, even with Vibrate off.", feel.vibrate) { on ->
             setFeel(redraw = false) { it.copy(vibrate = on) }
             root.post { render() }
         }, lp(MATCH, WRAP))
@@ -653,10 +669,13 @@ class SettingsScreen(
         area.addView(row, lp(MATCH, 0, 1f))
         val left = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         row.addView(left, LinearLayout.LayoutParams(0, MATCH, 1f))
-        val opts = listOf("Hold", "Tap", "Tap ×2")
+        // Two ways (3.23): Two fingers = hold the modifier while tapping the key (mode 0);
+        // One finger = tap it once for the next key, twice to lock it on (mode 2)
+        val opts = listOf("Two fingers", "One finger")
+        val modeAt = listOf(0, 2)
         val mods = listOf(Triple(Mod.SHIFT, "Shift", "both ⇧ keys"), Triple(Mod.CTRL, "Ctrl", "both Ctrl keys"),
             Triple(Mod.SYM, "Sym", "symbol layer"), Triple(Mod.CURSOR, "Cursor", "arrow screen"))
-        val modes = mods.map { feel.modeOf(it.first) }
+        val modes = mods.map { if (feel.modeOf(it.first) == 0) 0 else 1 }
         val same = if (modes.all { it == modes[0] }) modes[0] else -1
         fun modRow(name: String, sub: String, current: Int, picked: (Int) -> Unit): View {
             val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -668,16 +687,17 @@ class SettingsScreen(
             return line
         }
         left.addView(modRow("All", if (same >= 0) "set together" else "mixed", same) { i ->
-            setFeel { it.copy(shiftMode = i, ctrlMode = i, symMode = i, cursorMode = i) }
+            val v = modeAt[i]
+            setFeel { it.copy(shiftMode = v, ctrlMode = v, symMode = v, cursorMode = v) }
         }, lp(MATCH, dpi(44)))
         left.addView(View(activity).apply { setBackgroundColor(c.line) }, lp(MATCH, dpi(1), top = 4))
         for ((m, name, sub) in mods) {
-            left.addView(modRow(name, sub, feel.modeOf(m)) { i ->
-                if (feel.modeOf(m) != i) setFeel { it.withMode(m, i) }
+            left.addView(modRow(name, sub, if (feel.modeOf(m) == 0) 0 else 1) { i ->
+                if (feel.modeOf(m) != modeAt[i]) setFeel { it.withMode(m, modeAt[i]) }
             }, lp(MATCH, dpi(42), top = 4))
         }
-        left.addView(text("Hold: hold it while tapping the key (as before). Tap: on for the next key only. " +
-            "Tap ×2: once for the next key, twice to lock on; tap again to unlock.", 11f, c.muted).apply {
+        left.addView(text("Two fingers: hold it with one finger while tapping the key with another (as before). " +
+            "One finger: tap it once for the next key only, twice to lock it on; tap again to unlock.", 11f, c.muted).apply {
             setLineSpacing(0f, 1.15f)
         }, lp(MATCH, WRAP, top = 6))
 
@@ -711,7 +731,7 @@ class SettingsScreen(
             w.addView(text(title, 13f, c.text, bold = true))
             w.addView(text(sub, 11f, c.muted))
         }
-        right.addView(text("Only on keys set to Tap or Tap ×2. Each keyboard has its own light colours: Colours › Edit colours › Lock lights.", 11f, c.muted).apply {
+        right.addView(text("Only on keys set to One finger. Each keyboard has its own light colours: Colours › Edit colours › Lock lights.", 11f, c.muted).apply {
             setLineSpacing(0f, 1.15f)
         }, lp(MATCH, WRAP, top = 10))
     }
@@ -841,7 +861,7 @@ class SettingsScreen(
         Slot("space", "Space bar", "The long key"),
         Slot("hi", "Held key", "Highlight while a modifier is held"),
         Slot("caps", "Caps Lock light", "The dot on the Caps key", labels = "On" to "Off"),
-        Slot("lock", "Lock lights", "On Shift, Ctrl, Sym, Cursor set to Tap or Tap ×2", labels = "On" to "Off"),
+        Slot("lock", "Lock lights", "On Shift, Ctrl, Sym, Cursor set to One finger", labels = "On" to "Off"),
     )
 
     /** One modifier's own lock light colours (3.20); "same as Lock lights" until changed. */
@@ -1682,6 +1702,7 @@ class SettingsScreen(
         box.addView(pill, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dpi(1) })
         d.setContentView(box)
         d.setOnShowListener { hideBarsFn?.invoke(d) }
+        coverScreen(d)
         d.show()
     }
 
@@ -2444,6 +2465,7 @@ class SettingsScreen(
             if (p.colours.sym.contentEquals(startSym) && steps.isEmpty() && undoStack.isNotEmpty()) undoStack.removeAt(undoStack.size - 1)
             render()
         }
+        coverScreen(d)
         d.show()
     }
 

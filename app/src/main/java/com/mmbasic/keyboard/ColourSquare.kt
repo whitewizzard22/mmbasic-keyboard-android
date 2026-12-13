@@ -68,6 +68,11 @@ class ColourSquare(context: Context, private val mode: Int) : View(context) {
             fill.shader = null
         }
         canvas.restore()
+        // a thin grey edge, so the square and the slider stand out on a white or a black background (3.23)
+        ring.strokeWidth = dp(1.5f); ring.color = 0xFF8A939E.toInt()
+        rect.set(0f, 0f, w, h)
+        rect.inset(dp(0.75f), dp(0.75f))
+        canvas.drawRoundRect(rect, dp(10f), dp(10f), ring)
 
         if (mode == SQUARE) {
             // a round marker showing the colour, with a white ring and a thin dark edge
