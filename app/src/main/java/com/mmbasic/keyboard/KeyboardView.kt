@@ -63,6 +63,12 @@ class Look(
     val ticked: Boolean = false,         // settings preview: solid ring on keys picked to colour together
     val corner: String = "",             // move mode: the key's own letter or digit, small, top-left
     val cornerColor: Int = 0,
+    val cornerRight: Boolean = false,    // Legends (3.20): the Sym symbol in the top-right corner instead
+    val cornerSize: Float = 10f,
+    val labelDy: Float = 0f,             // move the main legend down a little to make room for the corner
+    val lights: Int = -1,                // lock lights (3.20): -1 none, else how many of the two are lit
+    val lightOn: Int = 0,
+    val lightOff: Int = 0,
 )
 
 class Theme(
@@ -262,6 +268,37 @@ class KeyboardView(context: Context) : View(context) {
         caps = capsOn
         invalidate()
     }
+    // ---- Settings › Look & Feel (3.20), for every keyboard ----
+    /** 0 single legend, 1 the Sym symbol small in the top-left corner of letter and number keys, 2 top-right. */
+    var legendMode = 0
+        set(v) { field = v; invalidate() }
+    /** How each modifier works: 0 Hold, 1 Tap (next key only), 2 Tap ×2 (twice locks). Index = Mod.ordinal. */
+    val modModes = IntArray(4)
+    /** While Ctrl is on: show ^ on letter, number and function keys; letters always upper case or following Shift / Caps. */
+    var caretLetters = true
+    var caretDigits = true
+    var caretF = true
+    var caretUpper = true
+    /** Settings preview of the lock lights: -1 as normal, 0 show them off, 2 show them lit, on all four modifiers. */
+    var previewLock = -1
+        set(v) { field = v; invalidate() }
+
+    /** Take everything from Settings › Look & Feel. */
+    fun applyFeel(f: Feel) {
+        haptics = f.vibrate
+        hapticStrength = f.intensity
+        repeatDelayMs = f.repeatDelay.toLong()
+        repeatRate = f.repeatRate
+        for (m in Mod.values()) modModes[m.ordinal] = f.modeOf(m)
+        latched.keys.removeAll { modModes[it.ordinal] == 0 }      // a modifier set back to Hold can't stay tapped on
+        caretLetters = f.caretLetters
+        caretDigits = f.caretDigits
+        caretF = f.caretF
+        caretUpper = f.caretUpper
+        legendMode = f.legend
+        invalidate()
+    }
+
     var haptics = true
     var hapticStrength = 70          // 10..100 %
     var repeatDelayMs = 500L         // hold this long before a key starts repeating
@@ -276,6 +313,10 @@ class KeyboardView(context: Context) : View(context) {
         set(v) { if (field != v) { field = v; invalidate() } }
 
     private val holds = HashMap<Mod, Hold>()
+    /** Modifiers switched on by a tap (3.20): 1 = for the next key only, 2 = locked on. */
+    private val latched = HashMap<Mod, Int>()
+    /** Pointers that typed something: when they lift, one-key modifiers switch off. */
+    private val typers = HashSet<Int>()
     private var caps = false
     private val pressed = HashSet<String>()
     private val pointerKeys = HashMap<Int, String>()
@@ -301,7 +342,20 @@ class KeyboardView(context: Context) : View(context) {
         return when (id) { f -> o; o -> f; else -> id }
     }
 
-    private fun isOn(m: Mod) = holds.containsKey(m)
+    private fun isOn(m: Mod) = holds.containsKey(m) || latched.containsKey(m)
+
+    private fun modeOf(m: Mod) = modModes[m.ordinal]
+
+    /** Switch off every modifier that was on for one key only. */
+    private fun releaseOneKey() {
+        latched.entries.removeAll { it.value == 1 }
+    }
+
+    /** Switch off all tapped modifiers (Settings is opening, etc.). */
+    fun clearLatches() {
+        latched.clear()
+        invalidate()
+    }
 
     private val layer: Layer
         get() = when {
@@ -397,7 +451,7 @@ class KeyboardView(context: Context) : View(context) {
                     touchMove(e.getPointerId(i), (e.getX(i) - ox) / scale, (e.getY(i) - oy) / scale)
                 }
             }
-            MotionEvent.ACTION_CANCEL -> { stopRepeat(); cancelGearHold(); deadPointers.clear(); holds.clear(); pressed.clear(); pointerKeys.clear() }
+            MotionEvent.ACTION_CANCEL -> { stopRepeat(); cancelGearHold(); deadPointers.clear(); holds.clear(); pressed.clear(); pointerKeys.clear(); typers.clear() }
         }
         invalidate()
         return true
@@ -514,8 +568,21 @@ class KeyboardView(context: Context) : View(context) {
         }
         when (val k = key.kind) {
             is Kind.ModKey -> {
-                if (holds.containsKey(k.mod)) return            // the first finger stays in charge
-                holds[k.mod] = Hold(pointer, k.side)
+                val mode = modeOf(k.mod)
+                if (mode == 0) {
+                    if (holds.containsKey(k.mod)) return            // the first finger stays in charge
+                    holds[k.mod] = Hold(pointer, k.side)
+                } else {
+                    // Tap: on for the next key; tap again to switch off. Tap ×2: the second tap locks it on.
+                    val now = latched[k.mod]
+                    when {
+                        now == null -> latched[k.mod] = 1
+                        now == 1 && mode == 2 -> latched[k.mod] = 2
+                        else -> latched.remove(k.mod)
+                    }
+                    pointerKeys[pointer] = key.id
+                    pressed.add(key.id)
+                }
                 tick()
             }
             is Kind.Caps -> {
@@ -527,6 +594,7 @@ class KeyboardView(context: Context) : View(context) {
                 stopRepeat()                   // end any other key's repeat (and its buzz) first
                 press(key, pointer)
                 sendCode(key, code)
+                typers.add(pointer)            // one-key modifiers switch off when this finger lifts
                 startRepeat(key, pointer)
             }
         }
@@ -560,6 +628,7 @@ class KeyboardView(context: Context) : View(context) {
         if (pointer == repeatPointer) stopRepeat()
         holds.entries.removeAll { it.value.pointer == pointer }
         pointerKeys.remove(pointer)?.let { pressed.remove(it) }
+        if (typers.remove(pointer)) releaseOneKey()
     }
 
     private fun sendCode(key: KeyDef, code: Int) {
@@ -621,6 +690,7 @@ class KeyboardView(context: Context) : View(context) {
             // repeating one), play the long buzz a moment later so a late cancel can't swallow
             // it, then open the settings once the long buzz is under way.
             stopPulse()
+            latched.clear()
             postDelayed({
                 buzzLong()
                 postDelayed({ onOpenSettings?.invoke() }, 150L)
@@ -838,7 +908,9 @@ class KeyboardView(context: Context) : View(context) {
                 ticked = previewTicked?.invoke(pTarget.first, pTarget.second) ?: false)
         }
         if (cursorScreen) {
-            if (kind !is Kind.ModKey || kind.mod != Mod.CURSOR || kind.side != holds[Mod.CURSOR]?.side) return null
+            if (kind !is Kind.ModKey || kind.mod != Mod.CURSOR) return null
+            val hs = holds[Mod.CURSOR]?.side
+            if (hs != null && kind.side != hs) return null
         }
 
         var frame = cell
@@ -860,6 +932,9 @@ class KeyboardView(context: Context) : View(context) {
         var gearIcon = false
         var radii = r(9f, 9f, 9f, 9f)
         var shadow = true
+        var lights = -1
+        var lightOn = 0
+        var lightOff = 0
         val isEnter = kind is Kind.Enter
         val down = if (isEnter) pressed.contains("enterTop") || pressed.contains("enterBottom") else pressed.contains(key.id)
 
@@ -875,18 +950,18 @@ class KeyboardView(context: Context) : View(context) {
                 val up = ch.uppercaseChar()
                 label = when (l) {
                     Layer.SYM -> colours.symOf(key.id)
-                    Layer.CTRL -> "^$up"
+                    Layer.CTRL -> (if (caretLetters) "^" else "") + (if (caretUpper || shifted) up else ch)
                     else -> (if (shifted) up else ch).toString()
                 }
             }
             is Kind.Digit -> label = when (l) {
                 Layer.SYM -> colours.symOf(key.id)
-                Layer.CTRL -> "^${kind.c}"
+                Layer.CTRL -> (if (caretDigits) "^" else "") + kind.c
                 else -> kind.c.toString()
             }
             is Kind.FKey -> {
                 size = 13f
-                label = (if (l == Layer.CTRL) "^F" else "F") + kind.n
+                label = (if (l == Layer.CTRL && caretF) "^F" else "F") + kind.n
             }
             is Kind.Code -> {
                 size = 14f; label = kind.label
@@ -924,12 +999,22 @@ class KeyboardView(context: Context) : View(context) {
                 }
                 shrinkToModHeight()
                 val h = holds[kind.mod]
-                if (kind.mod == Mod.SHIFT) { shiftIcon = true; iconFilled = h != null }
+                val lt = latched[kind.mod]
+                if (kind.mod == Mod.SHIFT) { shiftIcon = true; iconFilled = h != null || lt != null }
                 if (h != null) {
                     bg = colours["hiK"]; fg = colours["hiL"]; held = true
                     if (h.side != kind.side) { dim = true; enabled = false }  // the other one: dimmed orange
+                } else if (lt != null) {
+                    bg = colours["hiK"]; fg = colours["hiL"]; held = true    // tapped on: both keys show it, either switches it
                 } else if (l != Layer.NORMAL && l != Layer.CURSOR) {
                     dim = true; enabled = false                              // other modifiers locked out
+                }
+                // Lock lights (3.20): on keys set to Tap or Tap ×2, one light = next key, two = locked
+                val lname = when (kind.mod) { Mod.SHIFT -> "Shift"; Mod.CTRL -> "Ctrl"; Mod.SYM -> "Sym"; Mod.CURSOR -> "Cursor" }
+                if (previewLock >= 0 || modeOf(kind.mod) != 0) {
+                    lights = if (previewLock >= 0) previewLock else (lt ?: 0)
+                    val lc = colours.lightOf(lname)
+                    lightOn = lc[0]; lightOff = lc[1]
                 }
             }
             is Kind.Panel -> return null
@@ -956,8 +1041,17 @@ class KeyboardView(context: Context) : View(context) {
         if (down && !isEnter && !held) bg = pressedOf(bg, fg)
         val outline = previewOutline?.invoke(target.first, target.second) ?: false
         val ticked = previewTicked?.invoke(target.first, target.second) ?: false
+        // Legends (3.20): the key's Sym symbol, small, in a top corner of letter and number keys (not on the Sym or
+        // Ctrl layers, which show the symbol or ^ already), in the same colour as the legend
+        var corner = ""
+        if (legendMode != 0 && (kind is Kind.Letter || kind is Kind.Digit) && (l == Layer.NORMAL || l == Layer.SHIFT)) {
+            corner = colours.symOf(key.id)
+        }
         return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon,
-            gearIcon = gearIcon, outline = outline, ticked = ticked)
+            gearIcon = gearIcon, outline = outline, ticked = ticked,
+            corner = corner, cornerColor = fg, cornerRight = legendMode == 2, cornerSize = 13f,
+            labelDy = if (corner.isNotEmpty()) 4f else 0f,
+            lights = lights, lightOn = lightOn, lightOff = lightOff)
     }
 
     // ---------------- Drawing ----------------
@@ -1042,14 +1136,15 @@ class KeyboardView(context: Context) : View(context) {
             if (w > maxW && w > 0f) text.textSize = k.fontSize * maxW / w
             text.color = alpha(k.fg, k.opacity)
             val fm = text.fontMetrics
-            c.drawText(k.label, k.frame.centerX(), k.frame.centerY() - (fm.ascent + fm.descent) / 2f, text)
+            c.drawText(k.label, k.frame.centerX(), k.frame.centerY() + k.labelDy - (fm.ascent + fm.descent) / 2f, text)
         }
         if (k.corner.isNotEmpty()) {
-            text.typeface = medium
-            text.textSize = 10f
-            text.color = k.cornerColor
-            text.textAlign = Paint.Align.LEFT
-            c.drawText(k.corner, k.frame.left + 5f, k.frame.top + 12f, text)
+            text.typeface = if (k.cornerSize > 10f) boldFace else medium
+            text.textSize = k.cornerSize
+            text.color = alpha(k.cornerColor, k.opacity)
+            text.textAlign = if (k.cornerRight) Paint.Align.RIGHT else Paint.Align.LEFT
+            val x = if (k.cornerRight) k.frame.right - 5f else k.frame.left + 5f
+            c.drawText(k.corner, x, k.frame.top + 3f + k.cornerSize * 0.8f, text)
             text.textAlign = Paint.Align.CENTER
         }
         if (k.shiftIcon) drawShiftArrow(c, k)
@@ -1060,6 +1155,13 @@ class KeyboardView(context: Context) : View(context) {
         k.capsDot?.let { dot ->
             fill.color = alpha(dot, k.opacity)
             c.drawCircle(k.frame.right - 11f, k.frame.top + 10f, 4f, fill)
+        }
+        if (k.lights >= 0) {
+            // two small lights in the top-right corner: the right one lights for "next key", both for "locked"
+            fill.color = alpha(if (k.lights >= 1) k.lightOn else k.lightOff, k.opacity)
+            c.drawCircle(k.frame.right - 9f, k.frame.top + 8f, 3.2f, fill)
+            fill.color = alpha(if (k.lights >= 2) k.lightOn else k.lightOff, k.opacity)
+            c.drawCircle(k.frame.right - 18f, k.frame.top + 8f, 3.2f, fill)
         }
         if (k.outline) {
             val g = 3f * resources.displayMetrics.density / scale

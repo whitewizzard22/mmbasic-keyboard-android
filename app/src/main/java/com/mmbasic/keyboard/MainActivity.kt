@@ -175,7 +175,7 @@ class MainActivity : Activity() {
 
     private fun loadSettings(): Settings {
         val loaded = ProfileStore.load(prefs)
-        return Settings(
+        val s = Settings(
             host = prefs.getString("host", "192.168.4.1") ?: "192.168.4.1",
             port = prefs.getInt("port", 5000),
             // Light or dark follows Android's own dark-mode setting
@@ -185,6 +185,8 @@ class MainActivity : Activity() {
             liveDark = loaded.liveDark,
             layout = prefs.getString("letterLayout", "QWERTY")?.takeIf { it in LetterLayout.NAMES } ?: "QWERTY",
         )
+        // Look & Feel is for every keyboard (3.20); the first time it starts from the keyboard in use
+        return s.copy(feel = FeelStore.load(prefs, s.live()))
     }
 
     /** The keyboard takes the live Light or Dark profile, whichever Android's dark mode asks for. */
@@ -193,10 +195,7 @@ class MainActivity : Activity() {
         val p = s.live()
         keyboard.theme = if (p.dark) Theme.DARK else Theme.LIGHT
         keyboard.colours = p.colours
-        keyboard.haptics = p.vibrate
-        keyboard.hapticStrength = p.intensity
-        keyboard.repeatDelayMs = p.repeatDelay.toLong()
-        keyboard.repeatRate = p.repeatRate
+        keyboard.applyFeel(s.feel)
     }
 
     private fun showSettings() {
@@ -215,13 +214,14 @@ class MainActivity : Activity() {
                     .putString("letterLayout", s.layout)
                     .apply()
                 ProfileStore.save(prefs, s.profiles, s.liveLight, s.liveDark)
+                FeelStore.save(prefs, s.feel)
                 applyToKeyboard(s)
                 if (s.host != linkHost || s.port != linkPort) {
                     linkHost = s.host; linkPort = s.port
                     link.update(s.host, s.port)
                 }
             },
-            onClosed = { settingsOpen = false; goFullScreen() },
+            onClosed = { settingsOpen = false; keyboard.clearLatches(); goFullScreen() },
         ).show { d -> hideBars(d.window) }
     }
 

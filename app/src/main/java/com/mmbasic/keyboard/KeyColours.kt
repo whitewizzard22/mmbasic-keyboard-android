@@ -8,6 +8,9 @@ package com.mmbasic.keyboard
  *   fkey, num, alpha, mod, cur, enter,
  *   space, hi (held key)                   <name>K = key, <name>L = legend
  *   caps (Caps Lock light)                 capsK = on, capsL = off
+ *   lock (lock lights, 3.20)               lockK = on, lockL = off: on Shift, Ctrl, Sym and Cursor when they are
+ *                                          set to Tap or Tap ×2 (Settings › Modifier keys). Each of them can have
+ *                                          its own: lockShiftK / lockShiftL etc.; 0 = the same as lockK / lockL.
  * singles: keys with colours of their own, by key name -> [key colour, legend colour]:
  *   F1..F12; d1..d0 (number keys); la..lz (letter keys); Esc, Bksp, Del, Shift, Caps, Ctrl,
  *   Cursor, Sym; and the
@@ -99,6 +102,16 @@ class KeyColours(
 
     operator fun get(name: String): Int = base[name] ?: 0xFFFF00FF.toInt()
 
+    /** A modifier's lock light colours, [on, off]; name is "Shift", "Ctrl", "Sym" or "Cursor". */
+    fun lightOf(name: String): IntArray {
+        val on = base["lock${name}K"] ?: 0
+        val off = base["lock${name}L"] ?: 0
+        return intArrayOf(if (on != 0) on else get("lockK"), if (off != 0) off else get("lockL"))
+    }
+
+    /** True if a modifier's lock light has colours of its own. */
+    fun lightOwn(name: String): Boolean = (base["lock${name}K"] ?: 0) != 0 || (base["lock${name}L"] ?: 0) != 0
+
     /** Key and legend colours for a key in [group]; [single] is its own name, if it can have one. */
     fun pair(group: String, single: String?): IntArray {
         if (single != null) singles[single]?.let { return it }
@@ -149,6 +162,8 @@ class KeyColours(
         val AKEYS: List<String> = "qwertyuiopasdfghjklzxcvbnm".map { "l$it" }
         val MKEYS: List<String> = listOf("Esc", "Bksp", "Del", "Shift", "Caps", "Ctrl", "Cursor", "Sym")
         val CKEYS: List<String> = listOf("Home", "End", "PgUp", "PgDn", "Tab", "STab", "Left", "Up", "Down", "Right")
+        /** The modifiers that can have a lock light (3.20). */
+        val LIGHT_KEYS: List<String> = listOf("Shift", "Ctrl", "Sym", "Cursor")
         private val GROUP_KEYS = mapOf("fkey" to FKEYS, "num" to NKEYS, "alpha" to AKEYS, "mod" to MKEYS, "cur" to CKEYS)
 
         fun keysOf(group: String): List<String> = GROUP_KEYS[group] ?: emptyList()
@@ -226,6 +241,7 @@ class KeyColours(
                 b["spaceK"] = rgb("222933"); b["spaceL"] = rgb("E6EDF3")
                 b["hiK"] = rgb("F2A93B"); b["hiL"] = rgb("1A1205")
                 b["capsK"] = rgb("56D364"); b["capsL"] = rgb("55606E")
+                b["lockK"] = rgb("56D364"); b["lockL"] = rgb("2A313B")
                 // Esc, Backspace and Del start in the lighter grey they have always had
                 for (id in listOf("Esc", "Bksp", "Del")) singles[id] = intArrayOf(rgb("2B323D"), rgb("E6EDF3"))
             } else {
@@ -239,8 +255,10 @@ class KeyColours(
                 b["spaceK"] = rgb("FFFFFF"); b["spaceL"] = rgb("111418")
                 b["hiK"] = rgb("E39A2D"); b["hiL"] = rgb("1A1205")
                 b["capsK"] = rgb("2EA043"); b["capsL"] = rgb("7F8894")
+                b["lockK"] = rgb("2EA043"); b["lockL"] = rgb("8A939E")
                 for (id in listOf("Esc", "Bksp", "Del")) singles[id] = intArrayOf(rgb("E9ECF0"), rgb("111418"))
             }
+            for (m in LIGHT_KEYS) { b["lock${m}K"] = 0; b["lock${m}L"] = 0 }     // 0 = same as the Lock lights
             val lg = HashMap<String, HashMap<String, IntArray>>()
             lg["sym"] = HashMap(); lg["ctrl"] = HashMap()
             val ls = HashMap<String, LinkedHashMap<String, IntArray>>()

@@ -14,8 +14,9 @@ import android.view.MotionEvent
 import android.view.View
 
 /**
- * The colour box's two controls (3.14). SQUARE: colour (hue) left to right, paler (less saturated) downwards.
- * BRIGHTNESS: a tall slider from full brightness at the top to black at the bottom.
+ * The colour box's two controls (3.14). SQUARE: colour (hue) left to right, paler (less saturated) downwards,
+ * always drawn at full brightness like Microsoft Paint (3.20), so it never goes dark.
+ * BRIGHTNESS: a tall slider from the colour at full brightness at the top to black at the bottom.
  * Dragging calls onPick with (hue, saturation) for the square, or (0, brightness) for the slider.
  */
 class ColourSquare(context: Context, private val mode: Int) : View(context) {
@@ -60,8 +61,6 @@ class ColourSquare(context: Context, private val mode: Int) : View(context) {
             fill.shader = LinearGradient(0f, 0f, 0f, h, 0x00FFFFFF, 0xFFFFFFFF.toInt(), Shader.TileMode.CLAMP)
             canvas.drawRect(rect, fill)
             fill.shader = null
-            fill.color = Color.argb(((1f - bri) * 255).toInt().coerceIn(0, 255), 0, 0, 0)
-            canvas.drawRect(rect, fill)
         } else {
             val full = Color.HSVToColor(floatArrayOf(hue, sat, 1f))
             fill.shader = LinearGradient(0f, 0f, 0f, h, full, Color.BLACK, Shader.TileMode.CLAMP)
@@ -70,13 +69,12 @@ class ColourSquare(context: Context, private val mode: Int) : View(context) {
         }
         canvas.restore()
 
-        val now = Color.HSVToColor(floatArrayOf(hue, sat, bri))
         if (mode == SQUARE) {
             // a round marker showing the colour, with a white ring and a thin dark edge
             val x = hue / 360f * w
             val y = (1f - sat) * h
             val r = dp(11f)
-            fill.color = now
+            fill.color = Color.HSVToColor(floatArrayOf(hue, sat, 1f))   // the square's own colour at that point
             canvas.drawCircle(x, y, r, fill)
             ring.strokeWidth = dp(3f); ring.color = Color.WHITE
             canvas.drawCircle(x, y, r - dp(1.5f), ring)

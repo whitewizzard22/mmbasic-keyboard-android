@@ -35,6 +35,7 @@ data class Settings(
     val liveLight: String,             // id of the keyboard used while Android is light
     val liveDark: String,              // and while it is dark
     val layout: String = "QWERTY",     // letter layout for every keyboard: QWERTY, QWERTZ or AZERTY (3.17)
+    val feel: Feel = Feel(),           // Look & Feel, for every keyboard (3.20)
 ) {
     /** The keyboard in use now. */
     fun live(): Profile = profiles.firstOrNull { it.id == (if (dark) liveDark else liveLight) }
@@ -45,11 +46,13 @@ data class Settings(
 class LinkStatus(val state: Int, val reason: String, val waiting: Int, val lastSent: String)
 
 /**
- * Settings (3.14). Two tabs across the top, Keyboards and Wi-Fi Settings, with Undo and Done at the top right.
+ * Settings (3.20). A narrow list of sections down the left; the picked section fills the rest, with Undo, Try it and
+ * Done at the top right. Sections: Colours · LOOK & FEEL: Vibrate, Delay / Repeat, Letter layout, Legends,
+ * Modifier keys, Ctrl keys · DONGLE: Connection.
  * Every change is saved straight away (no Cancel / Save); Undo steps back through the changes.
- * Keyboards: a Light list and a Dark list side by side; tap one to pick it, then the bar of buttons underneath acts on
- * it (Make live, Edit, Try it, Copy, Rename, To Light / To Dark, Delete). Edit opens the editor page:
- * Colours (the colour editor, with a colour-square box) and Feel (vibration and key repeat).
+ * Colours: a Light list and a Dark list side by side; tap one to pick it, then the bar of buttons underneath acts on
+ * it (Make live, Edit colours, Copy, Rename, To Light / To Dark, Delete). Edit colours opens the colour editor
+ * (full screen, with a colour-square box). A keyboard is just its colours; Look & Feel is for every keyboard.
  * Built in code, so it needs no layout files or extra libraries.
  */
 class SettingsScreen(
@@ -61,9 +64,12 @@ class SettingsScreen(
 ) {
     private var draft = start
     private val tabPrefs = activity.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-    // 0 Keyboards, 1 Wi-Fi Settings, 2 the editor of one keyboard, 3 Typing. Settings opens on the tab last used.
-    private var page = tabPrefs.getInt("settingsPage", 0).let { if (it == 1 || it == 3) it else 0 }
-    private var edTab = 0                      // in the editor: 0 Colours, 1 Feel
+    // 0 the sections, 2 the colour editor of one keyboard
+    private var page = 0
+    /** The section showing (Settings opens on the one last used). */
+    private var sec = tabPrefs.getString("settingsSection", "colours")?.takeIf { it in SECTIONS } ?: "colours"
+    /** Look & Feel, for every keyboard (3.20). */
+    private var feel = start.feel
     private var hideBarsFn: ((Dialog) -> Unit)? = null
     private val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen)
     private val root = FrameLayout(activity)
@@ -128,7 +134,7 @@ class SettingsScreen(
     private var appliedPort = start.port
 
     private fun current() = draft.copy(host = appliedHost, port = appliedPort,
-        profiles = profs.map { it.copy() }, liveLight = liveLight, liveDark = liveDark)
+        profiles = profs.map { it.copy() }, liveLight = liveLight, liveDark = liveDark, feel = feel)
 
     private val saver = Runnable { onSave(current()) }
 
@@ -145,7 +151,7 @@ class SettingsScreen(
         commit()
     }
 
-    private class Snap(val profs: List<Profile>, val liveLight: String, val liveDark: String)
+    private class Snap(val profs: List<Profile>, val liveLight: String, val liveDark: String, val feel: Feel, val layout: String)
     private val undoStack = ArrayList<Snap>()
     private var cpKey: String? = null
     private var cpTime = 0L
@@ -158,7 +164,7 @@ class SettingsScreen(
         val now = SystemClock.uptimeMillis()
         if (key != null && key == cpKey && now - cpTime < 2000) { cpTime = now; return }
         cpKey = key; cpTime = now
-        undoStack.add(Snap(profs.map { it.copy() }, liveLight, liveDark))
+        undoStack.add(Snap(profs.map { it.copy() }, liveLight, liveDark, feel, draft.layout))
         if (undoStack.size > 60) undoStack.removeAt(0)
         for (v in undoViews) styleUndo(v)
     }
@@ -168,6 +174,9 @@ class SettingsScreen(
         val s = undoStack.removeAt(undoStack.size - 1)
         profs.clear(); profs.addAll(s.profs)
         liveLight = s.liveLight; liveDark = s.liveDark
+        feel = s.feel
+        draft = draft.copy(layout = s.layout)
+        LetterLayout.current = s.layout
         cpKey = null
         hideSnack()
         if (profs.none { it.id == selId }) selId = liveId()
@@ -210,30 +219,51 @@ class SettingsScreen(
         root.removeAllViews()
         root.setBackgroundColor(c.bg)
 
-        // The screen is laid out at the keyboard's design size (844 x 390) and then
-        // enlarged evenly to fit, so a tablet shows the phone layout, just bigger.
+        // The screen is laid out at least at the keyboard's design size (844 x 390) and then enlarged evenly to fit.
+        // On a screen of another shape the layout takes the extra width or height, so it always fills the screen.
         val box = FrameLayout(activity)
         root.addView(box, FrameLayout.LayoutParams(dpi(DESIGN_W), dpi(DESIGN_H), Gravity.CENTER))
         frame = box
-        val col = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpi(24), dpi(14), dpi(24), dpi(14))
-        }
-        box.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
-        col.addView(if (page == 2) editorBar() else topBar(), lp(MATCH, dpi(44)))
-        val area = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(area, lp(MATCH, 0, 1f, top = 12))
-        when (page) {
-            0 -> keyboardsPage(area)
-            1 -> wifiPage(area)
-            3 -> typingPage(area)
-            else -> if (edTab == 0) coloursTab(area) else feelPage(area)
+        if (page == 2) {
+            // the colour editor of one keyboard: the whole width
+            val col = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dpi(24), dpi(14), dpi(24), dpi(14))
+            }
+            box.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
+            col.addView(editorBar(), lp(MATCH, dpi(44)))
+            val area = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(area, lp(MATCH, 0, 1f, top = 12))
+            coloursTab(area)
+        } else {
+            // the list of sections down the left, the section on the right
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            box.addView(row, FrameLayout.LayoutParams(MATCH, MATCH))
+            row.addView(sideList(), LinearLayout.LayoutParams(dpi(NAV_W), MATCH))
+            val col = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dpi(18), dpi(12), dpi(20), dpi(12))
+            }
+            row.addView(col, LinearLayout.LayoutParams(0, MATCH, 1f))
+            col.addView(topBar(), lp(MATCH, dpi(44)))
+            val area = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(area, lp(MATCH, 0, 1f, top = 10))
+            when (sec) {
+                "colours" -> keyboardsPage(area)
+                "vibrate" -> vibratePage(area)
+                "repeat" -> repeatPage(area)
+                "layout" -> typingPage(area)
+                "legends" -> legendsPage(area)
+                "mods" -> modsPage(area)
+                "ctrl" -> ctrlPage(area)
+                else -> wifiPage(area)
+            }
         }
         val msg = snackText
-        if (msg != null && (page == 0 || page == 3)) {
-            // The Typing tab's message has no UNDO (the user's choice: just tap the old layout again)
-            box.addView(snackView(msg, withUndo = page == 0), FrameLayout.LayoutParams(WRAP, dpi(44), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dpi(if (page == 0) 82 else 70)
+        if (msg != null && page == 0 && (sec == "colours" || sec == "layout")) {
+            box.addView(snackView(msg, withUndo = sec == "colours"), FrameLayout.LayoutParams(WRAP, dpi(44), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dpi(if (sec == "colours") 82 else 60)
+                leftMargin = dpi(NAV_W)
             })
         }
         fitToScreen()
@@ -242,14 +272,83 @@ class SettingsScreen(
 
     private val DESIGN_W = 844
     private val DESIGN_H = 390
+    private val NAV_W = 150
     private var frame: View? = null
 
     private fun fitToScreen() {
         val f = frame ?: return
         if (root.width == 0 || root.height == 0) { root.post { fitToScreen() }; return }
         val s = minOf(root.width / dp(DESIGN_W.toFloat()), root.height / dp(DESIGN_H.toFloat()))
+        // Fill the screen: the layout gets whatever width or height is left over at this scale
+        val w = (root.width / s).toInt()
+        val h = (root.height / s).toInt()
+        val p = f.layoutParams
+        if (p != null && (p.width != w || p.height != h)) {
+            p.width = w; p.height = h
+            f.layoutParams = p
+        }
         f.scaleX = s
         f.scaleY = s
+    }
+
+    // ---------------- the list of sections ----------------
+
+    private class Nav(val id: String, val label: String, val head: Boolean = false)
+
+    private val navItems = listOf(
+        Nav("colours", "Colours"),
+        Nav("", "LOOK & FEEL", head = true),
+        Nav("vibrate", "Vibrate"),
+        Nav("repeat", "Delay / Repeat"),
+        Nav("layout", "Letter layout"),
+        Nav("legends", "Legends"),
+        Nav("mods", "Modifier keys"),
+        Nav("ctrl", "Ctrl keys"),
+        Nav("", "DONGLE", head = true),
+        Nav("conn", "Connection"),
+    )
+
+    private fun sideList(): View {
+        val scroll = ScrollView(activity).apply {
+            setBackgroundColor(if (draft.dark) 0xFF0A0D11.toInt() else 0xFFC4C9D0.toInt())
+            isVerticalScrollBarEnabled = false
+        }
+        val list = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpi(8), dpi(10), dpi(6), dpi(10))
+        }
+        scroll.addView(list, FrameLayout.LayoutParams(MATCH, WRAP))
+        list.addView(text("Settings", 18f, c.text, bold = true).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpi(8), 0, 0, 0)
+        }, lp(MATCH, dpi(36)))
+        for (n in navItems) {
+            if (n.head) {
+                list.addView(text(n.label, 10f, c.muted, bold = true).apply {
+                    letterSpacing = 0.1f
+                    setPadding(dpi(8), 0, 0, 0)
+                }, lp(MATCH, WRAP, top = 10))
+                continue
+            }
+            val on = n.id == sec
+            list.addView(text(n.label, 13f, if (on) c.accentText else c.segText, bold = on).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dpi(10), 0, dpi(6), 0)
+                background = if (on) rounded(c.accent, 8f) else null
+                isClickable = true
+                contentDescription = n.label + if (on) ", showing" else ""
+                setOnClickListener {
+                    if (sec != n.id) {
+                        sec = n.id
+                        tabPrefs.edit().putString("settingsSection", sec).apply()
+                        hideSnack(); render()
+                    }
+                }
+            }, lp(MATCH, dpi(34), top = 2))
+        }
+        return scroll
     }
 
     private fun button(label: String, filled: Boolean, click: () -> Unit) = text(label, 15f, if (filled) c.accentText else c.text, bold = true).apply {
@@ -297,22 +396,43 @@ class SettingsScreen(
         v.contentDescription = if (on) "Undo the last change" else "Nothing to undo"
     }
 
-    /** Settings, the two tabs, Undo and Done. */
+    private val SECTION_TITLES = mapOf(
+        "colours" to ("Colours" to "Your Light and Dark keyboards. Android light or dark picks which one is live."),
+        "vibrate" to ("Vibrate" to "For every keyboard"),
+        "repeat" to ("Delay / Repeat" to "For every keyboard"),
+        "layout" to ("Letter layout" to "For every keyboard"),
+        "legends" to ("Legends" to "For every keyboard · where the Sym symbol shows"),
+        "mods" to ("Modifier keys" to "For every keyboard · how Shift, Ctrl, Sym and Cursor work"),
+        "ctrl" to ("Ctrl keys" to "For every keyboard · what the keys show while Ctrl is on"),
+        "conn" to ("Connection" to "Wi-Fi link to the dongle"),
+    )
+
+    /** The section's title, Undo, Try it and Done. */
     private fun topBar(): View {
         val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(text("Settings", 20f, c.text, bold = true), LinearLayout.LayoutParams(dpi(110), WRAP))
-        // Keyboards | Typing | Wi-Fi Settings (pages 0, 3, 1)
-        val pages = listOf(0, 3, 1)
-        bar.addView(choice(listOf("Keyboards", "Typing", "Wi-Fi Settings"), pages.indexOf(page).coerceAtLeast(0), 14f) { i ->
-            page = pages[i]; tabPrefs.edit().putInt("settingsPage", page).apply(); hideSnack(); render()
-        }, LinearLayout.LayoutParams(dpi(380), dpi(40)).apply { leftMargin = dpi(14) })
-        bar.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
-        if (page != 3) bar.addView(undoButton(), LinearLayout.LayoutParams(WRAP, dpi(40)))     // no Undo on Typing
-        bar.addView(button("Done", filled = true) { dialog.dismiss() }, LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(10) })
+        val t = SECTION_TITLES[sec] ?: ("Settings" to "")
+        val words = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        bar.addView(words, LinearLayout.LayoutParams(0, WRAP, 1f))
+        words.addView(text(t.first, 19f, c.text, bold = true).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
+        words.addView(text(t.second, 12f, c.muted).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END })
+        bar.addView(undoButton(), LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(8) })
+        // Try it: on Colours the picked keyboard, elsewhere the live one, with these settings
+        val tryP = if (sec == "colours") profileById(selId) else profileById(liveId())
+        bar.addView(tryButton(tryP), LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(8) })
+        bar.addView(button("Done", filled = true) { dialog.dismiss() }, LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(8) })
         return bar
     }
 
-    /** The keyboard's name, Colours | Feel, Undo, Try it and Done (back to the lists). */
+    private fun tryButton(p: Profile) = text("▶  Try it", 14f, c.text, bold = true).apply {
+        gravity = Gravity.CENTER
+        setPadding(dpi(14), 0, dpi(14), 0)
+        background = rounded(0, 10f, c.line)
+        isClickable = true
+        contentDescription = "Try ${p.name} full size"
+        setOnClickListener { showFullPreview(p) }
+    }
+
+    /** The keyboard's name, Undo, Try it and Done (back to the lists). */
     private fun editorBar(): View {
         val p = ed
         val bar = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -324,25 +444,16 @@ class SettingsScreen(
         }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dpi(8); rightMargin = dpi(6) })
         who.addView(tag(p.typeName()))
         if (isLive(p)) who.addView(liveBadge(), LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dpi(6) })
-        bar.addView(choice(listOf("Colours", "Feel"), edTab, 14f) { i ->
-            edTab = i; adding = null; picked.clear(); clearSel(); render()
-        }, LinearLayout.LayoutParams(dpi(190), dpi(40)).apply { leftMargin = dpi(10) })
+        who.addView(text("· Colours", 13f, c.muted), LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dpi(8) })
         bar.addView(undoButton(), LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(10) })
-        bar.addView(text("Try it", 14f, c.text, bold = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(dpi(16), 0, dpi(16), 0)
-            background = rounded(0, 10f, c.line)
-            isClickable = true
-            contentDescription = "Try ${p.name} full size"
-            setOnClickListener { showFullPreview(p) }
-        }, LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(8) })
+        bar.addView(tryButton(p), LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(8) })
         // Done, in the same place as on the Keyboards page: back to the lists (changes are already saved)
         bar.addView(button("Done", filled = true) { backToList() }, LinearLayout.LayoutParams(WRAP, dpi(40)).apply { leftMargin = dpi(10) })
         return bar
     }
 
     private fun backToList() {
-        page = 0; selId = editId
+        page = 0; sec = "colours"; selId = editId
         adding = null; picked.clear(); clearSel(); layer = "n"
         render()
     }
@@ -451,34 +562,197 @@ class SettingsScreen(
         ticker.postDelayed({ tick() }, 300)
     }
 
-    // ---------------- Feel ----------------
+    // ---------------- Look & Feel (3.20): for every keyboard ----------------
 
-    private fun feelPage(area: LinearLayout) {
-        val p = ed
+    /** Change Look & Feel: one Undo step (changes with the same key close together count as one), then redraw. */
+    private fun setFeel(key: String? = null, redraw: Boolean = true, f: (Feel) -> Feel) {
+        checkpoint(key)
+        feel = f(feel)
+        if (redraw) render() else commit()
+    }
+
+    private fun vibratePage(area: LinearLayout) {
+        val vib = card()
+        area.addView(vib, lp(MATCH, WRAP))
+        vib.addView(switchRow("Vibrate", "A short buzz on each key press, and pulses while Ctrl + Del opens Settings", feel.vibrate) { on ->
+            setFeel(redraw = false) { it.copy(vibrate = on) }
+            root.post { render() }
+        }, lp(MATCH, WRAP))
+        if (feel.vibrate) area.addView(intensityBox(), lp(MATCH, WRAP, top = 12))
+        else area.addView(text("Intensity appears when Vibrate is on.", 12f, c.muted), lp(MATCH, WRAP, top = 12))
+        area.addView(text("Buzzes under about 60 ms are hard to feel on some tablets. Use Try it to feel the setting.", 12f, c.muted).apply {
+            setLineSpacing(0f, 1.2f)
+        }, lp(MATCH, WRAP, top = 12))
+    }
+
+    private fun repeatPage(area: LinearLayout) {
+        area.addView(segmented("Delay before repeating", "milliseconds", delays, feel.repeatDelay) { v ->
+            setFeel { it.copy(repeatDelay = v) }
+        }, lp(MATCH, WRAP))
+        area.addView(segmented("Repeat rate", "repeats a second", rates, feel.repeatRate) { v ->
+            setFeel { it.copy(repeatRate = v) }
+        }, lp(MATCH, WRAP, top = 14))
+        val secs = if (feel.repeatDelay % 1000 == 0) (feel.repeatDelay / 1000).toString() else (feel.repeatDelay / 1000.0).toString()
+        area.addView(text("Hold a key: after $secs s it repeats ${feel.repeatRate} times a second.", 14f, c.text).apply {
+            background = rounded(c.surface, 10f, c.line)
+            setPadding(dpi(12), dpi(10), dpi(12), dpi(10))
+        }, lp(MATCH, WRAP, top = 14))
+        area.addView(text("Like a PC keyboard. Modifier keys and Caps don't repeat.", 12f, c.muted), lp(MATCH, WRAP, top = 10))
+    }
+
+    /** Three cards: Single legend, Symbol top-left, Symbol top-right; and a picture of the keyboard with that setting. */
+    private fun legendsPage(area: LinearLayout) {
+        val cards = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        area.addView(cards, lp(MATCH, WRAP))
+        val names = listOf("Single legend" to "Just the letter or number, as before",
+            "Symbol top-left" to "The Sym symbol small, top-left", "Symbol top-right" to "The Sym symbol small, top-right")
+        val k = profileById(liveId()).colours
+        names.forEachIndexed { i, (name, sub) ->
+            val on = feel.legend == i
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(if (on) c.raised else c.surface, 12f, if (on) c.accent else c.line, if (on) 2 else 1)
+                setPadding(dpi(10), dpi(8), dpi(10), dpi(8))
+                isClickable = true
+                contentDescription = name + if (on) ", in use" else ""
+                setOnClickListener { if (feel.legend != i) setFeel { it.copy(legend = i) } }
+            }
+            cards.addView(card, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) leftMargin = dpi(10) })
+            val keys = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            card.addView(keys, lp(WRAP, dpi(40)))
+            for ((j, id) in listOf("lq", "d1", "d9").withIndex()) {
+                val g = KeyColours.groupOf(id)
+                val pc = k.pair(g, id)
+                val cell = FrameLayout(activity).apply { background = rounded(pc[0], 7f) }
+                cell.addView(text(if (id[0] == 'l') LetterLayout.letter(id[1]).uppercaseChar().toString() else id.substring(1), 17f, pc[1], bold = true).apply {
+                    gravity = Gravity.CENTER
+                    if (i != 0) setPadding(0, dpi(6), 0, 0)
+                }, FrameLayout.LayoutParams(MATCH, MATCH))
+                if (i != 0) cell.addView(text(k.symOf(id), 11f, pc[1], bold = true),
+                    FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or (if (i == 1) Gravity.START else Gravity.END)).apply {
+                        leftMargin = dpi(5); rightMargin = dpi(5); topMargin = dpi(1)
+                    })
+                keys.addView(cell, LinearLayout.LayoutParams(dpi(42), MATCH).apply { if (j > 0) leftMargin = dpi(6) })
+            }
+            card.addView(text(name, 14f, c.text, bold = true), lp(MATCH, WRAP, top = 6))
+            card.addView(text(sub, 11f, c.muted).apply { maxLines = 2 }, lp(MATCH, WRAP))
+        }
+        // the live keyboard with this setting
+        val pv = makePreview(4f, profileById(liveId()))
+        pv.background = rounded(0, 8f)
+        pv.clipToOutline = true
+        area.addView(pv, lp(MATCH, 0, 1f, top = 10))
+        area.addView(text("Letter and number keys only. The small symbol is the one Sym gives that key (it follows moved symbols), in the key's legend colour.", 11f, c.muted).apply {
+            setLineSpacing(0f, 1.15f)
+        }, lp(MATCH, WRAP, top = 6))
+    }
+
+    /** Hold / Tap / Tap ×2 for each modifier, with an All row; and what the lock lights mean. */
+    private fun modsPage(area: LinearLayout) {
         val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         area.addView(row, lp(MATCH, 0, 1f))
-
-        val vib = card()
-        row.addView(vib, LinearLayout.LayoutParams(0, MATCH, 0.8f))
-        section(vib, "Vibration")
-        vib.addView(switchRow("Vibrate", "Buzz on each key press", p.vibrate) {
-            checkpoint(); p.vibrate = it; root.post { render() }
+        val left = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        row.addView(left, LinearLayout.LayoutParams(0, MATCH, 1f))
+        val opts = listOf("Hold", "Tap", "Tap ×2")
+        val mods = listOf(Triple(Mod.SHIFT, "Shift", "both ⇧ keys"), Triple(Mod.CTRL, "Ctrl", "both Ctrl keys"),
+            Triple(Mod.SYM, "Sym", "symbol layer"), Triple(Mod.CURSOR, "Cursor", "arrow screen"))
+        val modes = mods.map { feel.modeOf(it.first) }
+        val same = if (modes.all { it == modes[0] }) modes[0] else -1
+        fun modRow(name: String, sub: String, current: Int, picked: (Int) -> Unit): View {
+            val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val words = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            line.addView(words, LinearLayout.LayoutParams(dpi(84), WRAP))
+            words.addView(text(name, 14f, c.text, bold = true))
+            words.addView(text(sub, 11f, c.muted).apply { isSingleLine = true })
+            line.addView(choice(opts, current, 14f) { i -> picked(i) }, LinearLayout.LayoutParams(0, dpi(40), 1f))
+            return line
+        }
+        left.addView(modRow("All", if (same >= 0) "set together" else "mixed", same) { i ->
+            setFeel { it.copy(shiftMode = i, ctrlMode = i, symMode = i, cursorMode = i) }
+        }, lp(MATCH, dpi(44)))
+        left.addView(View(activity).apply { setBackgroundColor(c.line) }, lp(MATCH, dpi(1), top = 4))
+        for ((m, name, sub) in mods) {
+            left.addView(modRow(name, sub, feel.modeOf(m)) { i ->
+                if (feel.modeOf(m) != i) setFeel { it.withMode(m, i) }
+            }, lp(MATCH, dpi(42), top = 4))
+        }
+        left.addView(text("Hold: hold it while tapping the key (as before). Tap: on for the next key only. " +
+            "Tap ×2: once for the next key, twice to lock on; tap again to unlock.", 11f, c.muted).apply {
+            setLineSpacing(0f, 1.15f)
         }, lp(MATCH, WRAP, top = 6))
-        if (p.vibrate) vib.addView(intensityBox(), lp(MATCH, WRAP, top = 8))
-        else vib.addView(text("Intensity appears when Vibrate is on.", 12f, c.muted), lp(MATCH, WRAP, top = 8))
 
-        val rep = card()
-        row.addView(rep, LinearLayout.LayoutParams(0, MATCH, 1.2f).apply { leftMargin = dpi(16) })
-        section(rep, "Key repeat")
-        rep.addView(segmented("Repeat Delay", "ms before repeating", delays, p.repeatDelay) {
-            checkpoint(); p.repeatDelay = it; render()
-        }, lp(MATCH, WRAP, top = 8))
-        rep.addView(segmented("Repeat Rate", "repeats per second", rates, p.repeatRate) {
-            checkpoint(); p.repeatRate = it; render()
+        val right = card()
+        row.addView(right, LinearLayout.LayoutParams(dpi(200), MATCH).apply { leftMargin = dpi(12) })
+        section(right, "Lock light")
+        val k = profileById(liveId()).colours
+        val lc = k.lightOf("Ctrl")
+        val keyBg = k.pair("mod", "Ctrl")[0]
+        val keyFg = k.pair("mod", "Ctrl")[1]
+        for ((n, title, sub) in listOf(Triple(0, "Off", "Not in use"), Triple(1, "Next key", "One light: on for the next key"),
+            Triple(2, "Locked", "Two lights: on until tapped again"))) {
+            val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            right.addView(line, lp(MATCH, WRAP, top = 8))
+            val keyV = FrameLayout(activity).apply { background = rounded(if (n > 0) k["hiK"] else keyBg, 7f) }
+            keyV.addView(text("Ctrl", 12f, if (n > 0) k["hiL"] else keyFg, bold = true).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(MATCH, MATCH))
+            for (d in 0..1) {
+                keyV.addView(View(activity).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if ((d == 0 && n >= 1) || (d == 1 && n >= 2)) lc[0] else lc[1])
+                    }
+                }, FrameLayout.LayoutParams(dpi(6), dpi(6), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dpi(4); rightMargin = dpi(if (d == 0) 5 else 14)
+                })
+            }
+            line.addView(keyV, LinearLayout.LayoutParams(dpi(54), dpi(36)))
+            val w = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(8), 0, 0, 0) }
+            line.addView(w, LinearLayout.LayoutParams(0, WRAP, 1f))
+            w.addView(text(title, 13f, c.text, bold = true))
+            w.addView(text(sub, 11f, c.muted))
+        }
+        right.addView(text("Only on keys set to Tap or Tap ×2. Each keyboard has its own light colours: Colours › Edit colours › Lock lights.", 11f, c.muted).apply {
+            setLineSpacing(0f, 1.15f)
         }, lp(MATCH, WRAP, top = 10))
-        rep.addView(text("Like a PC keyboard. Shift, Sym, Ctrl, Cursor and Caps don't repeat.", 11f, c.muted).apply {
-            setLineSpacing(0f, 1.2f)
-        }, lp(MATCH, WRAP, top = 10))
+    }
+
+    /** ^ on letter, number and function keys while Ctrl is on; letter case; a picture of the keyboard with Ctrl on. */
+    private fun ctrlPage(area: LinearLayout) {
+        section(area, "Add ^ to the legend while Ctrl is on")
+        val sws = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        area.addView(sws, lp(MATCH, WRAP, top = 6))
+        val items = listOf(
+            Triple("Letter keys", if (feel.caretUpper) "^A … ^Z" else "^a … ^z", feel.caretLetters),
+            Triple("Number keys", "^1 … ^0", feel.caretDigits),
+            Triple("Function keys", "^F1 … ^F12", feel.caretF))
+        items.forEachIndexed { i, (name, eg, on) ->
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(c.surface, 10f, c.line)
+                setPadding(dpi(10), 0, dpi(6), 0)
+            }
+            sws.addView(box, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) leftMargin = dpi(8) })
+            box.addView(switchRow(name, eg, on) { v ->
+                setFeel(redraw = false) {
+                    when (i) { 0 -> it.copy(caretLetters = v); 1 -> it.copy(caretDigits = v); else -> it.copy(caretF = v) }
+                }
+                root.post { render() }
+            })
+        }
+        val caseRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        area.addView(caseRow, lp(MATCH, dpi(40), top = 10))
+        caseRow.addView(label("Letters"), LinearLayout.LayoutParams(dpi(70), WRAP))
+        caseRow.addView(choice(listOf("Always upper case", "Follow Shift / Caps"), if (feel.caretUpper) 0 else 1, 14f) { i ->
+            if ((i == 0) != feel.caretUpper) setFeel { it.copy(caretUpper = i == 0) }
+        }, LinearLayout.LayoutParams(0, MATCH, 1f))
+        // the live keyboard with Ctrl on
+        val pv = makePreview(4f, profileById(liveId()))
+        pv.setPreviewState(shift = false, capsOn = false, ctrl = true)
+        pv.background = rounded(0, 8f)
+        pv.clipToOutline = true
+        area.addView(pv, lp(MATCH, 0, 1f, top = 10))
+        area.addView(text("Only the legends change, not the codes sent. Ctrl + Del (the cog) still opens Settings.", 11f, c.muted),
+            lp(MATCH, WRAP, top = 6))
     }
 
     private fun switchRow(name: String, sub: String, on: Boolean, changed: (Boolean) -> Unit): View {
@@ -515,11 +789,11 @@ class SettingsScreen(
         val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         box.addView(head)
         head.addView(label("Intensity"), LinearLayout.LayoutParams(0, WRAP, 1f))
-        val pct = text("${ed.intensity}%", 13f, c.text, bold = true)
+        val pct = text("${feel.intensity}%", 13f, c.text, bold = true)
         head.addView(pct)
         val bar = SeekBar(activity).apply {
             max = 18                                     // 10..100 in steps of 5
-            progress = ((ed.intensity - 10) / 5).coerceIn(0, 18)
+            progress = ((feel.intensity - 10) / 5).coerceIn(0, 18)
             progressTintList = ColorStateList.valueOf(c.accent)
             thumbTintList = ColorStateList.valueOf(c.accent)
             progressBackgroundTintList = ColorStateList.valueOf(c.trackOff)
@@ -527,10 +801,8 @@ class SettingsScreen(
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
                     if (!fromUser) return
-                    checkpoint("intensity:" + editId)
-                    ed.intensity = 10 + p * 5
-                    pct.text = "${ed.intensity}%"
-                    commit()
+                    setFeel("intensity", redraw = false) { it.copy(intensity = 10 + p * 5) }
+                    pct.text = "${feel.intensity}%"
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
@@ -569,7 +841,15 @@ class SettingsScreen(
         Slot("space", "Space bar", "The long key"),
         Slot("hi", "Held key", "Highlight while a modifier is held"),
         Slot("caps", "Caps Lock light", "The dot on the Caps key", labels = "On" to "Off"),
+        Slot("lock", "Lock lights", "On Shift, Ctrl, Sym, Cursor set to Tap or Tap ×2", labels = "On" to "Off"),
     )
+
+    /** One modifier's own lock light colours (3.20); "same as Lock lights" until changed. */
+    private val lockSlots = KeyColours.LIGHT_KEYS.map {
+        Slot("lock$it", "$it lock light", "Its own colours, or the same as Lock lights", labels = "On" to "Off")
+    }
+
+    private fun isLockSingle(g: String?) = g != null && g.startsWith("lock") && g != "lock"
 
     /** The groups whose legends change on each layer. */
     private val layerGroupIds = listOf("fkey", "num", "alpha", "mod", "enter", "space").let { mapOf("sym" to it, "ctrl" to it) }
@@ -654,6 +934,7 @@ class SettingsScreen(
             return 0
         }
         if (g != null) {
+            if (isLockSingle(g)) return kc.lightOf(g.removePrefix("lock"))[p]
             return if (g == "outside" || g == "panel") kc[g] else kc[g + (if (p == 0) "K" else "L")]
         }
         if (ids != null) return kc.pair(KeyColours.groupOf(ids[0]), ids[0])[p]
@@ -720,6 +1001,9 @@ class SettingsScreen(
                 for (id in ids) kc.layerSingles[layer]?.remove(id)
                 selIds = null; selGroup = KeyColours.groupOf(ids[0])
             }
+        } else if (g != null && isLockSingle(g)) {
+            kc.base[g + "K"] = 0; kc.base[g + "L"] = 0          // back to the Lock lights' colours
+            selGroup = "lock"
         } else if (g != null) {
             val d = KeyColours.defaults(editDark)
             if (g == "outside" || g == "panel") {
@@ -791,6 +1075,8 @@ class SettingsScreen(
             ctrl = layer == "ctrl",
             sym = layer == "sym",
             cursor = onCursorScreen())
+        // the lock lights show on all four modifiers while they are being coloured (lit for On, unlit for Off)
+        if (layer == "n" && (selGroup == "lock" || isLockSingle(selGroup))) pv.previewLock = if (part == 0) 2 else 0
         pv.background = rounded(0, 8f)
         pv.clipToOutline = true
         preview = pv
@@ -868,6 +1154,8 @@ class SettingsScreen(
         statusDot = 1
         theme = if (p.dark) Theme.DARK else Theme.LIGHT
         colours = p.colours
+        applyFeel(feel)                 // legends, Ctrl legends and lock lights as set in Look & Feel
+        haptics = false
     }
 
     private fun pickFromPreview(group: String, own: String?) {
@@ -903,6 +1191,8 @@ class SettingsScreen(
             "outside", "panel" -> group == g
             "hi" -> own == "Shift"
             "caps" -> own == "Caps"
+            "lock" -> own in KeyColours.LIGHT_KEYS
+            "lockShift", "lockCtrl", "lockSym", "lockCursor" -> own == g.removePrefix("lock")
             else -> group == g && (own == null || !isOwn(own))
         }
     }
@@ -919,6 +1209,7 @@ class SettingsScreen(
                 val sample: String
                 when {
                     slot.id == "caps" -> { bg = kc.pair("mod", "Caps")[0]; fg = kc["capsK"]; sample = "●" }
+                    slot.id == "lock" -> { bg = kc.pair("mod", "Ctrl")[0]; fg = kc["lockK"]; sample = "●●" }
                     !slot.two -> { bg = kc[slot.id]; fg = bg; sample = "" }
                     else -> { bg = kc[slot.id + "K"]; fg = kc[slot.id + "L"]; sample = "Aa" }
                 }
@@ -926,6 +1217,17 @@ class SettingsScreen(
                     selGroup = slot.id; selIds = null; part = 0; tapped = null; render()
                 }, lp(MATCH, WRAP, top = topGap()))
                 if (slot.singles) singleRows(left, slot.id)
+                if (slot.id == "lock") {
+                    // each modifier's own lock light, under the group
+                    for (ls in lockSlots) {
+                        val m = ls.id.removePrefix("lock")
+                        val own = kc.lightOwn(m)
+                        left.addView(listRow(ls.name, if (own) "Own colours" else "Same as Lock lights", kc.pair("mod", m)[0],
+                            kc.lightOf(m)[0], "●●") {
+                            selGroup = ls.id; selIds = null; part = 0; tapped = null; render()
+                        }, lp(MATCH, WRAP, top = 4).apply { leftMargin = dpi(18) })
+                    }
+                }
             }
         } else {
             left.addView(text("Legends while ${layerName()} is held. Key colours stay as in Normal.", 12f, c.muted).apply {
@@ -1125,7 +1427,7 @@ class SettingsScreen(
     private fun colourEditor(left: LinearLayout) {
         val g = selGroup
         val ids = selIds
-        val slot = slots.firstOrNull { it.id == g }
+        val slot = (slots + lockSlots).firstOrNull { it.id == g }
         val title: String
         val sub: String
         if (ids != null) {
@@ -1296,6 +1598,7 @@ class SettingsScreen(
         foot.addView(contrast, LinearLayout.LayoutParams(0, WRAP, 1f))
         val resetLabel = when {
             ids != null -> if (layer == "n") "Back to group colour" else "Back to group legend"
+            isLockSingle(g) -> if (kc.lightOwn(g!!.removePrefix("lock"))) "Back to group colour" else ""
             layer == "n" -> "Reset"
             else -> ""
         }
@@ -1304,14 +1607,16 @@ class SettingsScreen(
             if (g == "outside" || g == "panel") {
                 contrast.text = ""
             } else {
-                val isCaps = g == "caps" && layer == "n"
+                val isLock = (g == "lock" || isLockSingle(g)) && layer == "n"
+                val isCaps = (g == "caps" && layer == "n") || isLock
                 val r = when {
+                    isLock -> KeyColours.contrast(getCol(0), getCol(1))       // lit against unlit: tells them apart
                     isCaps -> KeyColours.contrast(getCol(0), kc.pair("mod", "Caps")[0])
                     else -> KeyColours.contrast(getCol(0), getCol(1))
                 }
                 val good = if (isCaps) 3.0 else 4.5
                 val fair = if (isCaps) 2.0 else 3.0
-                contrast.text = (if (isCaps) "On vs Caps key " else "Contrast ") + String.format("%.1f:1", r) +
+                contrast.text = (if (isLock) "On vs off " else if (isCaps) "On vs Caps key " else "Contrast ") + String.format("%.1f:1", r) +
                     when { r >= good -> " · clear"; r >= fair -> " · fair"; else -> " · hard to see" }
                 contrast.setTextColor(if (r < fair) 0xFFF85149.toInt() else c.muted)
             }
@@ -1360,10 +1665,7 @@ class SettingsScreen(
             theme = if (p.dark) Theme.DARK else Theme.LIGHT
             colours = p.colours
             statusDot = 1
-            haptics = p.vibrate
-            hapticStrength = p.intensity
-            repeatDelayMs = p.repeatDelay.toLong()
-            repeatRate = p.repeatRate
+            applyFeel(feel)              // Look & Feel as set now (vibration, repeat, legends, modifiers)
             onSend = null                // typing goes nowhere
             onOpenSettings = null        // so Ctrl + Del does nothing here
             canRepeat = { true }
@@ -1424,8 +1726,10 @@ class SettingsScreen(
     private fun setLive(p: Profile) { if (p.dark) liveDark = p.id else liveLight = p.id }
     private fun liveId(dark: Boolean = draft.dark) = if (dark) liveDark else liveLight
 
-    private fun feelShort(p: Profile) =
-        (if (p.vibrate) "Vibrate ${p.intensity}%" else "No vibrate") + " · ${p.repeatDelay} ms · ${p.repeatRate}/s"
+    private fun rowNote(p: Profile): String {
+        val n = p.colours.symMoved()
+        return "Your own colours" + if (n > 0) " · $n Sym ${if (n == 1) "symbol" else "symbols"} moved" else ""
+    }
 
     /** A tiny sample of a keyboard: a letter key, Shift and Enter on its panel. */
     private fun miniKeys(p: Profile): View {
@@ -1447,7 +1751,7 @@ class SettingsScreen(
 
     private fun openEditor(id: String) {
         editId = id; selId = id
-        page = 2; edTab = 0; layer = "n"
+        page = 2; layer = "n"
         adding = null; picked.clear(); clearSel()
         hideSnack()
         render()
@@ -1546,7 +1850,7 @@ class SettingsScreen(
         words.addView(text(p.name, 14f, c.text, bold = true).apply {
             isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        words.addView(text(if (p.builtIn) "Built in · original colours" else feelShort(p), 11f, c.muted).apply {
+        words.addView(text(if (p.builtIn) "Built in · original colours" else rowNote(p), 11f, c.muted).apply {
             isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         if (isLive(p)) row.addView(liveBadge())
@@ -1568,15 +1872,13 @@ class SettingsScreen(
         add(if (isLive(p)) barButton("✓ Live now", 3) {}
             else barButton("Make live", 1) { checkpoint(); setLive(p); hideSnack(); render() })
         if (p.builtIn) {
-            add(barButton("Try it", 0) { showFullPreview(p) })
             add(barButton("Copy", 0) { copyBox(p) })
-            add(text("${p.name} is built in. Copy it to make your own.", 12f, c.muted).apply {
+            add(text("${p.name} is built in and stays ${p.typeName()}. Copy it to make your own.", 12f, c.muted).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setLineSpacing(0f, 1.1f)
-            }, 2.2f)
+            }, 3f)
         } else {
-            add(barButton("Edit", 0) { openEditor(p.id) })
-            add(barButton("Try it", 0) { showFullPreview(p) })
+            add(barButton("Edit colours", 0) { openEditor(p.id) }, 1.3f)
             add(barButton("Copy", 0) { copyBox(p) })
             add(barButton("Rename", 0) { renameBox(p) })
             add(barButton(if (p.dark) "To Light" else "To Dark", 0) { move(p) })
@@ -1615,7 +1917,7 @@ class SettingsScreen(
     // ---- the Undo bar after Move and Delete ----
 
     private var snackText: String? = null
-    private val snackHide = Runnable { snackText = null; if (page == 0 || page == 3) render() }
+    private val snackHide = Runnable { snackText = null; if (page == 0) render() }
 
     private fun snack(msg: String) {
         snackText = msg
@@ -1834,7 +2136,7 @@ class SettingsScreen(
     private fun deleteBox(p: Profile) {
         if (p.builtIn) return
         var dlg: Dialog? = null
-        val box = popupBox("Delete ${p.name}?", "Are you sure? Its colours and feel go with it. You can still Undo straight afterwards.")
+        val box = popupBox("Delete ${p.name}?", "Are you sure? Its colours go with it. You can still Undo straight afterwards.")
         boxButtons(box, { dlg?.dismiss() }, "Delete", red = true) {
             dlg?.dismiss()
             checkpoint()
@@ -1983,29 +2285,14 @@ class SettingsScreen(
     // One letter layout for every keyboard: QWERTY, QWERTZ or AZERTY. Tap a card and it is used straight away.
 
     private fun typingPage(area: LinearLayout) {
-        val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
-        area.addView(head, lp(MATCH, WRAP))
-        head.addView(text("LETTER LAYOUT", 11f, c.accent, bold = true).apply { letterSpacing = 0.08f })
-        head.addView(text("For every keyboard", 12f, c.muted), LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dpi(10) })
-
         val cards = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        area.addView(cards, lp(MATCH, 0, 1f, top = 10))
+        area.addView(cards, lp(MATCH, 0, 1f))
         LetterLayout.NAMES.forEachIndexed { i, name ->
-            cards.addView(layoutCard(name), LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (i > 0) leftMargin = dpi(12) })
+            cards.addView(layoutCard(name), LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (i > 0) leftMargin = dpi(10) })
         }
-
-        val foot = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        area.addView(foot, lp(MATCH, dpi(40), top = 10))
-        foot.addView(text("Only the letters move: orange = a different place from QWERTY. Your Sym symbols, colours and feel stay on the same keys.", 12f, c.muted).apply {
+        area.addView(text("Only the letters move: orange = a different place from QWERTY. Your Sym symbols and colours stay on the same keys.", 12f, c.muted).apply {
             setLineSpacing(0f, 1.15f)
-        }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        foot.addView(text("Try ${draft.layout} full size", 14f, c.text, bold = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(dpi(16), 0, dpi(16), 0)
-            background = rounded(0, 10f, c.line)
-            isClickable = true
-            setOnClickListener { showFullPreview(profileById(liveId())) }
-        }, LinearLayout.LayoutParams(WRAP, MATCH).apply { leftMargin = dpi(12) })
+        }, lp(MATCH, WRAP, top = 8))
     }
 
     private fun layoutCard(name: String): View {
@@ -2018,6 +2305,7 @@ class SettingsScreen(
             contentDescription = "$name letter layout" + if (on) ", in use" else ""
             setOnClickListener {
                 if (draft.layout != name) {
+                    checkpoint()
                     draft = draft.copy(layout = name)
                     LetterLayout.current = name
                     snack("Typing in $name on every keyboard")
@@ -2216,4 +2504,8 @@ class SettingsScreen(
         dlg = popup(box, typing = false, widthDp = 560)
     }
 
+    companion object {
+        /** The sections of the list down the left. */
+        private val SECTIONS = listOf("colours", "vibrate", "repeat", "layout", "legends", "mods", "ctrl", "conn")
+    }
 }
