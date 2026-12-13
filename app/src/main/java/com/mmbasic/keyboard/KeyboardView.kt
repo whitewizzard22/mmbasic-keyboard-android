@@ -397,9 +397,25 @@ class KeyboardView(context: Context) : View(context) {
     private var panelRight = Layout.panelRect.right
     private var borderU = 10f      // the border's width in design units
 
+    /**
+     * 3.29: false drops the top row (Esc, F1-F12, Del) and the panel starts just above
+     * the number row: the small keyboard Settings uses for typing names and values.
+     * Set it before the view is laid out.
+     */
+    var showTopRow = true
+        set(v) { field = v; requestLayout(); invalidate() }
+
+    /** The panel in design units: the full one, or without the top row. */
+    private val pr: RectF get() = if (showTopRow) Layout.panelRect else MINI_PANEL
+
+    companion object {
+        /** The panel without the top row, in design units (same margin above the number row). */
+        val MINI_PANEL = RectF(37f, 64f, 807f, 377f)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         val m = borderDp * resources.displayMetrics.density
-        val p = Layout.panelRect
+        val p = pr
         val byHeight = (h - 2 * m) / p.height()
         val byWidth = (w - 2 * m) / p.width()
         if (byHeight <= byWidth) {
@@ -419,7 +435,7 @@ class KeyboardView(context: Context) : View(context) {
             panelRight = p.right
         }
         borderU = m / scale
-        widenEdgeKeys((panelRight - panelLeft) - Layout.panelRect.width())
+        widenEdgeKeys((panelRight - panelLeft) - p.width())
         // Ask Android not to treat swipes near the side edges as "back" (Android 10+)
         if (Build.VERSION.SDK_INT >= 29 && !previewMode) {
             val edge = (48 * resources.displayMetrics.density).roundToInt()
@@ -518,7 +534,7 @@ class KeyboardView(context: Context) : View(context) {
         val y = (e.y - oy) / scale
         val key = hitTest(x, y)
         if (key == null) {
-            val p = Layout.panelRect
+            val p = pr
             val inPanel = x >= panelLeft && x <= panelRight && y >= p.top && y <= p.bottom
             onPreviewTap?.invoke(if (inPanel) "panel" else "outside", null)
         } else {
@@ -924,6 +940,7 @@ class KeyboardView(context: Context) : View(context) {
         val l = layer
         val cursorScreen = l == Layer.CURSOR
         val kind = key.kind
+        if (!showTopRow && kind !is Kind.Panel && key.cell.top < MINI_PANEL.top) return null   // no Esc, F-keys, Del
 
         if (kind is Kind.Panel) {
             if (!cursorScreen) return null
@@ -1128,7 +1145,7 @@ class KeyboardView(context: Context) : View(context) {
 
         // The keyboard's own rounded panel, in its background colour
         fill.color = panelColour
-        val p = Layout.panelRect
+        val p = pr
         canvas.drawRoundRect(panelLeft, p.top, panelRight, p.bottom, Layout.PANEL_RADIUS, Layout.PANEL_RADIUS, fill)
         if (previewOutline?.invoke("panel", null) == true) {
             val i = 6f * resources.displayMetrics.density / scale
@@ -1388,7 +1405,7 @@ class KeyboardView(context: Context) : View(context) {
         val low = pct in 0..20 && !charging
         val batCol = when { charging -> colours.statusOf("stChg", bg); low -> colours.statusOf("stLow", bg); else -> textCol }
 
-        val cy = Layout.panelRect.top - u / 2f
+        val cy = pr.top - u / 2f
         val bh = u * 0.44f                                // battery body height
         val bw = bh * 2f
         val nubW = bh * 0.2f

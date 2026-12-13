@@ -36,6 +36,8 @@ data class Settings(
     val liveDark: String,              // and while it is dark
     val layout: String = "QWERTY",     // letter layout for every keyboard: QWERTY, QWERTZ or AZERTY (3.17)
     val feel: Feel = Feel(),           // Look & Feel, for every keyboard (3.20)
+    val bt: Boolean = false,           // link to the dongle: false Wi-Fi, true Bluetooth (3.29, options only so far)
+    val pairCode: String = "",         // the dongle's Bluetooth pair code (3.29)
 ) {
     /** The keyboard in use now. */
     fun live(): Profile = profiles.firstOrNull { it.id == (if (dark) liveDark else liveLight) }
@@ -484,19 +486,22 @@ class SettingsScreen(
     // ---------------- Wi-Fi Settings ----------------
 
     private fun wifiPage(area: LinearLayout) {
-        // 3.28: first, how the keyboard reaches the dongle. Bluetooth is shown but not ready yet.
+        // 3.29: first, how the keyboard reaches the dongle; the options for that link are below it.
+        // Bluetooth isn't built yet: it can be picked and set up, but nothing is sent while it is picked.
         val linkRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         area.addView(linkRow, lp(MATCH, dpi(42)))
         linkRow.addView(label("Link to the dongle"), LinearLayout.LayoutParams(WRAP, WRAP))
-        linkRow.addView(choice(listOf("Wi-Fi", "Bluetooth · coming soon"), 0, 14f) { i ->
-            if (i == 1) {
-                snack("Bluetooth comes in a later version. Wi-Fi stays in use.")
+        linkRow.addView(choice(listOf("Wi-Fi", "Bluetooth"), if (draft.bt) 1 else 0, 14f) { i ->
+            if ((i == 1) != draft.bt) {
+                draft = draft.copy(bt = i == 1)
+                commit()
                 render()
             }
         }, LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(12) })
 
         val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         area.addView(row, lp(MATCH, 0, 1f, top = 10))
+        if (draft.bt) { bluetoothPanels(row); return }
 
         // live status panel
         val left = card()
@@ -527,40 +532,111 @@ class SettingsScreen(
             setLineSpacing(0f, 1.2f)
         }, lp(MATCH, WRAP, top = 12))
 
-        // Dongle IP and Port
+        // Dongle IP and Port: tap to type them with the app's own keyboard
         val right = card()
         row.addView(right, LinearLayout.LayoutParams(0, MATCH, 0.8f).apply { leftMargin = dpi(16) })
         section(right, "Dongle address")
-        right.addView(field("Dongle IP", draft.host, numeric = false, done = { applyAddress() }) { draft = draft.copy(host = it) }, lp(MATCH, WRAP, top = 10))
-        right.addView(field("Port", draft.port.toString(), numeric = true, done = { applyAddress() }) {
-            draft = draft.copy(port = it.toIntOrNull() ?: draft.port)
+        right.addView(tapField("Dongle IP", appliedHost) {
+            typeBox("Dongle IP", "Digits and dots, e.g. 192.168.4.1", "OK", appliedHost, 15,
+                allow = { it.isDigit() || it == '.' }, check = { ipProblem(it) }) { v ->
+                draft = draft.copy(host = v)
+                applyAddress()
+            }
+        }, lp(MATCH, WRAP, top = 10))
+        right.addView(tapField("Port", appliedPort.toString()) {
+            typeBox("Port", "A number from 1 to 65535 (usually 5000)", "OK", appliedPort.toString(), 5,
+                allow = { it.isDigit() },
+                check = { if ((it.toIntOrNull() ?: 0) in 1..65535) null else "The port is a number from 1 to 65535" }) { v ->
+                draft = draft.copy(port = v.toInt())
+                applyAddress()
+            }
         }, lp(dpi(150), WRAP, top = 10))
     }
 
-    private fun field(name: String, value: String, numeric: Boolean, done: () -> Unit, changed: (String) -> Unit): View {
+    /** Why this isn't a dongle address (four numbers 0-255 with dots), or null if it is one. */
+    private fun ipProblem(v: String): String? {
+        val parts = v.split(".")
+        val ok = parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.length <= 3 && (p.toIntOrNull() ?: 999) <= 255 }
+        return if (ok) null else "Type four numbers from 0 to 255 with dots between, e.g. 192.168.4.1"
+    }
+
+    /** A value shown in a box; tapping it opens the app's own keyboard (3.29), never Android's. */
+    private fun tapField(name: String, value: String, edit: () -> Unit): View {
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         box.addView(label(name))
-        val edit = EditText(activity).apply {
-            setText(value)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTextColor(c.text)
+        box.addView(text(value.ifEmpty { "—" }, 16f, if (value.isEmpty()) c.muted else c.text).apply {
             typeface = Typeface.MONOSPACE
             isSingleLine = true
+            gravity = Gravity.CENTER_VERTICAL
             background = rounded(c.field, 9f, c.line)
             setPadding(dpi(12), 0, dpi(12), 0)
-            inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
-            contentDescription = name
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
-                override fun afterTextChanged(s: Editable?) { changed(s?.toString()?.trim() ?: "") }
-            })
-            setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) done(); false }
-            setOnFocusChangeListener { _, has -> if (!has) done() }
-        }
-        box.addView(edit, lp(MATCH, dpi(44), top = 4))
+            isClickable = true
+            contentDescription = "$name, $value, tap to change"
+            setOnClickListener { edit() }
+        }, lp(MATCH, dpi(44), top = 4))
         return box
+    }
+
+    /**
+     * Bluetooth (3.29): the options only. The app can't reach a dongle by Bluetooth yet, so Search finds
+     * nothing and the status corner shows Bluetooth with no dongle; nothing is sent while Bluetooth is picked.
+     */
+    private fun bluetoothPanels(row: LinearLayout) {
+        val left = card()
+        row.addView(left, LinearLayout.LayoutParams(0, MATCH, 1f))
+        section(left, "Status")
+        val panel = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(c.raised, 12f, c.line)
+            setPadding(dpi(14), dpi(10), dpi(14), dpi(10))
+        }
+        left.addView(panel, lp(MATCH, WRAP, top = 10))
+        panel.addView(View(activity).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(RED) }
+        }, LinearLayout.LayoutParams(dpi(14), dpi(14)))
+        val words = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(12), 0, dpi(8), 0) }
+        panel.addView(words, LinearLayout.LayoutParams(0, WRAP, 1f))
+        words.addView(text("Not connected", 15f, c.text, bold = true))
+        words.addView(text("No dongle chosen. Search, then pick one to pair with it.", 12f, c.muted))
+        left.addView(text("Pair once and it reconnects by itself. The phone stays on its normal Wi-Fi, with internet. " +
+            "Keys are not sent while Bluetooth is picked: Bluetooth on the dongle comes in a later version.", 12f, c.muted).apply {
+            setLineSpacing(0f, 1.2f)
+        }, lp(MATCH, WRAP, top = 12))
+
+        val right = card()
+        row.addView(right, LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(16) })
+        val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        right.addView(head, lp(MATCH, dpi(34)))
+        head.addView(text("DONGLES NEARBY", 11f, c.accent, bold = true).apply { letterSpacing = 0.08f }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val found = text("Tap Search to look for dongles.", 12f, c.muted).apply {
+            gravity = Gravity.CENTER
+            background = rounded(c.field, 10f, c.line)
+            setPadding(dpi(10), 0, dpi(10), 0)
+        }
+        head.addView(smallButton("Search") {
+            found.text = "Searching…"
+            found.postDelayed({ found.text = "No dongles found." }, 2000)
+        }, LinearLayout.LayoutParams(WRAP, MATCH))
+        right.addView(found, lp(MATCH, dpi(48), top = 8))
+        right.addView(tapField("Pair code", draft.pairCode) {
+            typeBox("Pair code", "The 6-digit code set on the dongle", "OK", draft.pairCode, 6,
+                allow = { it.isDigit() },
+                check = { if (it.isEmpty() || it.length == 6) null else "The pair code is 6 digits" }) { v ->
+                draft = draft.copy(pairCode = v)
+                commit()
+            }
+        }, lp(dpi(170), WRAP, top = 8))
+        right.addView(View(activity), lp(MATCH, 0, 1f))
+        right.addView(text("Forget this dongle", 13f, RED, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(0, 9f, c.line)
+            alpha = if (draft.pairCode.isEmpty()) 0.45f else 1f
+            isClickable = true
+            setOnClickListener {
+                if (draft.pairCode.isNotEmpty()) { draft = draft.copy(pairCode = ""); commit(); render() }
+            }
+        }, lp(MATCH, dpi(36), top = 8))
     }
 
     private fun updateStatus() {
@@ -1220,6 +1296,7 @@ class SettingsScreen(
         borderDp = border
         previewMode = true
         statusDot = 1
+        linkType = if (draft.bt) 1 else 0      // 3.29: Wi-Fi or Bluetooth symbol
         theme = if (p.dark) Theme.DARK else Theme.LIGHT
         colours = p.colours
         applyFeel(feel)                 // legends, Ctrl legends and lock lights as set in Look & Feel
@@ -1581,28 +1658,24 @@ class SettingsScreen(
                 gravity = Gravity.CENTER
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(c.raised); setStroke(dpi(1), c.line) }
             }, FrameLayout.LayoutParams(dpi(16), dpi(16), Gravity.BOTTOM or Gravity.END))
-            val hex = EditText(activity).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(c.text)
+            // 3.29: tap the code to type it with the app's own keyboard
+            val hex = text("", 14f, c.text).apply {
                 typeface = Typeface.MONOSPACE
                 isSingleLine = true
                 gravity = Gravity.CENTER
                 background = rounded(c.field, 9f, c.line)
                 setPadding(dpi(4), 0, dpi(4), 0)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-                imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
-                contentDescription = "Hex colour"
+                isClickable = true
+                contentDescription = "Hex colour, tap to type it"
+                setOnClickListener {
+                    hexBox(String.format("%06X", getCol(curPart()) and 0xFFFFFF)) { setCol(it) }
+                }
             }
             top.addView(hex, LinearLayout.LayoutParams(dpi(92), MATCH).apply { leftMargin = dpi(8) })
-            hex.addTextChangedListener(watcher { str ->
-                if (updating) return@watcher
-                val h = str.trim().removePrefix("#")
-                if (h.length == 6) h.toLongOrNull(16)?.let { setCol((0xFF000000L or it).toInt()) }
-            })
             liveHooks.add {
                 val v = getCol(curPart())
                 chip.background = rounded(v, 8f, c.text, 2)
-                if (!hex.hasFocus()) hex.setText(String.format("#%06X", v and 0xFFFFFF))
+                hex.text = String.format("#%06X", v and 0xFFFFFF)
             }
 
             // Red, green and blue: a slider over its own colour range, and the number
@@ -1627,17 +1700,21 @@ class SettingsScreen(
                     contentDescription = names[ch]
                 }
                 track.addView(bar, FrameLayout.LayoutParams(MATCH, MATCH))
-                val num = EditText(activity).apply {
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                    setTextColor(c.text)
+                val num = text("", 13f, c.text).apply {
                     typeface = Typeface.MONOSPACE
                     isSingleLine = true
                     gravity = Gravity.CENTER
                     background = rounded(c.field, 8f, c.line)
                     setPadding(0, 0, 0, 0)
-                    inputType = InputType.TYPE_CLASS_NUMBER
-                    imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
-                    contentDescription = names[ch] + " value"
+                    isClickable = true
+                    contentDescription = names[ch] + " value, tap to type it"
+                    setOnClickListener {
+                        typeBox(names[ch], "A number from 0 to 255", "OK", channel(getCol(curPart()), ch).toString(), 3,
+                            allow = { it.isDigit() },
+                            check = { if ((it.toIntOrNull() ?: -1) in 0..255) null else "Type a number from 0 to 255" }) { v ->
+                            setCol(withChannel(getCol(curPart()), ch, v.toInt()))
+                        }
+                    }
                 }
                 line.addView(num, LinearLayout.LayoutParams(dpi(48), dpi(30)).apply { leftMargin = dpi(8) })
                 bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -1648,11 +1725,8 @@ class SettingsScreen(
                     override fun onStartTrackingTouch(sb: SeekBar?) {}
                     override fun onStopTrackingTouch(sb: SeekBar?) {}
                 })
-                num.addTextChangedListener(watcher { str ->
-                    if (updating) return@watcher
-                    val v = str.trim().toIntOrNull() ?: return@watcher
-                    setCol(withChannel(getCol(curPart()), ch, v.coerceIn(0, 255)))
-                })
+>>>>
+
                 liveHooks.add {
                     val v = getCol(curPart())
                     val value = channel(v, ch)
@@ -1661,7 +1735,7 @@ class SettingsScreen(
                         cornerRadius = dp(13f); setStroke(dpi(1), c.line)
                     }
                     bar.progress = value
-                    if (!num.hasFocus()) num.setText(value.toString())
+                    num.text = value.toString()
                 }
             }
 
@@ -1761,6 +1835,7 @@ class SettingsScreen(
             theme = if (p.dark) Theme.DARK else Theme.LIGHT
             colours = p.colours
             statusDot = 1
+            linkType = if (draft.bt) 1 else 0
             applyFeel(feel)              // Look & Feel as set now (vibration, repeat, legends, modifiers)
             onSend = null                // typing goes nowhere
             onOpenSettings = null        // so Ctrl + Del does nothing here
@@ -2002,13 +2077,11 @@ class SettingsScreen(
 
     private fun move(p: Profile) {
         checkpoint()
-        val wasLive = isLive(p)
-        val from = p.typeName()
         if (liveLight == p.id) liveLight = ProfileStore.LIGHT_ID
         if (liveDark == p.id) liveDark = ProfileStore.DARK_ID
         p.dark = !p.dark
         selId = p.id
-        snack("Moved ${p.name} to ${p.typeName()}." + if (wasLive) " Default $from is live again." else "")
+        render()      // 3.29: no message bar
     }
 
     // ---- the Undo bar after Move and Delete ----
@@ -2094,36 +2167,6 @@ class SettingsScreen(
         return "$base $i"
     }
 
-    private fun nameField(value: String) = EditText(activity).apply {
-        setText(value)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        setTextColor(c.text)
-        setHintTextColor(c.muted)
-        hint = "Keyboard name"
-        isSingleLine = true
-        background = rounded(c.field, 9f, c.line)
-        setPadding(dpi(12), 0, dpi(12), 0)
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
-        filters = arrayOf<android.text.InputFilter>(android.text.InputFilter.LengthFilter(24))
-        setSelectAllOnFocus(true)
-        contentDescription = "Keyboard name"
-    }
-
-    /** The name typed, tidied; or null after showing why it can't be used. */
-    private fun checkName(edit: EditText, err: TextView, selfId: String?): String? {
-        val name = edit.text.toString().trim().replace(Regex("\\s+"), " ")
-        val msg = when {
-            name.isEmpty() -> "Type a name for it"
-            profs.any { it.id != selfId && it.name.equals(name, ignoreCase = true) } -> "There's already a keyboard called $name"
-            else -> null
-        }
-        if (msg == null) return name
-        err.text = msg
-        err.visibility = View.VISIBLE
-        return null
-    }
-
     /** + New light / dark keyboard: starts from the picked keyboard if it is in that list, else that list's live one. */
     private fun newBox(dark: Boolean) {
         val sel = profileById(selId)
@@ -2135,65 +2178,86 @@ class SettingsScreen(
     /** Copy (3.28): name it with the app's own keyboard; the copy goes in the same list and is picked. */
     private fun copyBox(p: Profile) {
         val start = uniqueName((if (p.builtIn) "My ${p.typeName()}" else "${p.name} copy").take(24))
-        nameKeyboard("Copy keyboard", "Name for the copy of “${p.name}”.", "Make copy", start, null) { name ->
+        nameKeyboard("Copy keyboard", "Name for the copy of “${p.name}”. Enter saves.", "Make copy", start, null, p) { name ->
             checkpoint()
             val np = p.copyAs(name, p.dark)
             profs.add(np)
             selId = np.id
-            snack("Made $name")
         }
     }
 
+    /** Why a keyboard name can't be used, or null if it can. */
+    private fun nameProblem(name: String, selfId: String?): String? = when {
+        name.isEmpty() -> "Type a name for it"
+        profs.any { it.id != selfId && it.name.equals(name, ignoreCase = true) } -> "There's already a keyboard called $name"
+        else -> null
+    }
+
+    private fun tidyName(s: String) = s.trim().replace(Regex("\\s+"), " ")
+
+    /** Copy / Rename / + New: a keyboard name typed with the app's own keyboard. */
+    private fun nameKeyboard(heading: String, hint: String, okLabel: String, start: String, selfId: String?, kb: Profile, done: (String) -> Unit) {
+        typeBox(heading, hint, okLabel, start, 24, kb, check = { nameProblem(tidyName(it), selfId) }) { done(tidyName(it)) }
+    }
+
     /**
-     * Copy / Rename (3.28): a full-screen box with the name at the top and the live keyboard below, instead of
-     * Android's keyboard. Typing goes into the name only, never to the dongle. Enter = OK, Esc = Cancel,
-     * Backspace / Del delete, ← → Home End move the cursor.
+     * Typing in Settings (3.29), never with Android's keyboard: a full-screen box with a prompt and the
+     * value at the top and, below, the keyboard picked in the Colours list in its own colours, without its
+     * Esc / F1-F12 / Del row. The keyboard keeps its shape: its height is what is left under the prompt,
+     * and that sets its width (unless the screen is too narrow). Typing goes into the value only, never
+     * to the dongle. Enter = OK, Esc (Cancel) closes, Backspace deletes, the cursor keys move.
+     *   allow  - which characters can be typed (others are ignored); upper = typed letters become capitals
+     *   check  - why the value can't be used (shown in red), or null if it is fine
      */
-    private fun nameKeyboard(heading: String, hint: String, okLabel: String, start: String, selfId: String?, done: (String) -> Unit) {
+    private fun typeBox(heading: String, hint: String, okLabel: String, start: String, maxLen: Int,
+                        kb: Profile = profileById(selId), allow: (Char) -> Boolean = { true }, upper: Boolean = false,
+                        check: (String) -> String? = { null }, done: (String) -> Unit) {
         val d = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen)
-        val sb = StringBuilder(start.take(24))
+        val sb = StringBuilder(start.take(maxLen))
         var cur = sb.length
-        val box = LinearLayout(activity).apply {
+        val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(c.bg)
+            setPadding(0, dpi(8), 0, 0)
         }
-        val top = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpi(24), dpi(12), dpi(24), dpi(8))
+        // prompt line, then the value with Cancel and OK; as wide as the keyboard less 24 dp each side
+        val strip = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(strip, LinearLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        val promptLine = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        strip.addView(promptLine, LinearLayout.LayoutParams(MATCH, dpi(22)))
+        promptLine.addView(text(heading, 15f, c.text, bold = true).apply { isSingleLine = true }, LinearLayout.LayoutParams(WRAP, WRAP))
+        val hintView = text(hint, 12f, c.muted).apply {
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dpi(10), 0, 0, 0)
         }
-        box.addView(top, LinearLayout.LayoutParams(MATCH, WRAP))
-        val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(head, lp(MATCH, dpi(40)))
-        head.addView(text(heading, 18f, c.text, bold = true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        promptLine.addView(hintView, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        strip.addView(row, LinearLayout.LayoutParams(MATCH, dpi(40)).apply { topMargin = dpi(6) })
         val fieldRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = rounded(c.field, 10f, c.accent, 2)
             setPadding(dpi(12), 0, dpi(12), 0)
+            contentDescription = heading
         }
-        top.addView(fieldRow, lp(MATCH, dpi(44), top = 6))
+        row.addView(fieldRow, LinearLayout.LayoutParams(0, MATCH, 1f))
         val before = text("", 18f, c.text).apply { isSingleLine = true }
         val caret = View(activity).apply { setBackgroundColor(c.accent) }
         val after = text("", 18f, c.text).apply { isSingleLine = true }
         val count = text("", 12f, c.muted)
         fieldRow.addView(before, LinearLayout.LayoutParams(WRAP, WRAP))
-        fieldRow.addView(caret, LinearLayout.LayoutParams(dpi(2), dpi(24)).apply { leftMargin = dpi(1); rightMargin = dpi(1) })
+        fieldRow.addView(caret, LinearLayout.LayoutParams(dpi(2), dpi(22)).apply { leftMargin = dpi(1); rightMargin = dpi(1) })
         fieldRow.addView(after, LinearLayout.LayoutParams(WRAP, WRAP))
         fieldRow.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         fieldRow.addView(count)
-        val err = text("", 12f, RED).apply { visibility = View.GONE }
-        top.addView(err, lp(MATCH, WRAP, top = 4))
-        top.addView(text("$hint Enter saves, Esc cancels; Backspace, Del and the cursor keys edit. Typing goes nowhere else.", 12f, c.muted).apply {
-            isSingleLine = true
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }, lp(MATCH, WRAP, top = 4))
         fun show() {
             before.text = sb.substring(0, cur)
             after.text = sb.substring(cur)
-            count.text = "${sb.length} / 24"
+            count.text = "${sb.length} / $maxLen"
         }
         show()
-        // a blinking cursor
+        fun showHint() { hintView.text = hint; hintView.setTextColor(c.muted) }
         val blink = object : Runnable {
             override fun run() {
                 caret.visibility = if (caret.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
@@ -2202,24 +2266,23 @@ class SettingsScreen(
         }
         caret.postDelayed(blink, 530)
         fun ok() {
-            val name = sb.toString().trim().replace(Regex("\\s+"), " ")
-            val msg = when {
-                name.isEmpty() -> "Type a name for it"
-                profs.any { it.id != selfId && it.name.equals(name, ignoreCase = true) } -> "There's already a keyboard called $name"
-                else -> null
-            }
-            if (msg != null) { err.text = msg; err.visibility = View.VISIBLE; return }
-            done(name)
+            val v = sb.toString()
+            val msg = check(v)
+            if (msg != null) { hintView.text = msg; hintView.setTextColor(RED); return }
+            done(v)
             d.dismiss()               // redraws Settings with the change
         }
-        head.addView(button("Cancel", filled = false) { d.dismiss() }, LinearLayout.LayoutParams(WRAP, dpi(38)))
-        head.addView(button(okLabel, filled = true) { ok() }, LinearLayout.LayoutParams(WRAP, dpi(38)).apply { leftMargin = dpi(10) })
+        row.addView(button("Cancel", filled = false) { d.dismiss() }, LinearLayout.LayoutParams(WRAP, MATCH).apply { leftMargin = dpi(8) })
+        row.addView(button(okLabel, filled = true) { ok() }, LinearLayout.LayoutParams(WRAP, MATCH).apply { leftMargin = dpi(8) })
 
-        // the live keyboard, smaller, typing into the name
-        val lp0 = profileById(liveId())
+        // the picked keyboard, without its top row
+        val area = FrameLayout(activity)
+        root.addView(area, LinearLayout.LayoutParams(MATCH, 0, 1f))
         val kv = KeyboardView(activity).apply {
-            theme = if (lp0.dark) Theme.DARK else Theme.LIGHT
-            colours = lp0.colours
+            theme = if (kb.dark) Theme.DARK else Theme.LIGHT
+            colours = kb.colours
+            borderDp = 8f
+            showTopRow = false
             applyFeel(feel)
             showStatus = false
             onOpenSettings = null
@@ -2235,23 +2298,43 @@ class SettingsScreen(
                         code == 131 -> if (cur < sb.length) cur++
                         code == 134 -> cur = 0
                         code == 135 -> cur = sb.length
-                        code in 32..126 -> if (sb.length < 24) { sb.insert(cur, code.toChar()); cur++ }
+                        code in 32..126 -> {
+                            val ch = if (upper) code.toChar().uppercaseChar() else code.toChar()
+                            if (sb.length < maxLen && allow(ch)) { sb.insert(cur, ch); cur++ }
+                        }
                     }
                 }
-                err.visibility = View.GONE
+                showHint()
                 caret.visibility = View.VISIBLE
                 show()
             }
         }
-        box.addView(kv, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        d.setContentView(box)
+        area.addView(kv, FrameLayout.LayoutParams(1, 1, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM))
+        // Size the keyboard from the height left; its shape (the panel without the top row, plus the
+        // border) sets the width. Too wide for the screen: the width decides instead.
+        area.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, orr, ob ->
+            if (r - l == orr - ol && b - t == ob - ot) return@addOnLayoutChangeListener
+            val m = dp(8f)
+            val pw = KeyboardView.MINI_PANEL.width()
+            val ph = KeyboardView.MINI_PANEL.height()
+            val availW = (r - l).toFloat()
+            val availH = (b - t).toFloat() - dpi(8)
+            var s = (availH - 2 * m) / ph
+            if (pw * s + 2 * m > availW) s = (availW - 2 * m) / pw
+            val kw = (pw * s + 2 * m).toInt()
+            val kh = (ph * s + 2 * m).toInt()
+            area.post {
+                kv.layoutParams = FrameLayout.LayoutParams(kw, kh, Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dpi(8) }
+                strip.layoutParams = (strip.layoutParams as LinearLayout.LayoutParams).apply { width = maxOf(dpi(240), kw - dpi(48)) }
+            }
+        }
+        d.setContentView(root)
         d.setOnShowListener { hideBarsFn?.invoke(d) }
         d.setOnDismissListener { caret.removeCallbacks(blink); render() }
         coverScreen(d)
         d.show()
     }
 
-    /** Name, Light | Dark and Start from (any keyboard); then straight into the editor. */
     private fun makeBox(title: String, sub: String, startName: String, startDark: Boolean, startFrom: Profile, okLabel: String) {
         var dlg: Dialog? = null
         var darkPick = startDark
@@ -2259,7 +2342,15 @@ class SettingsScreen(
         val box = popupBox(title, sub)
         val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         box.addView(line, lp(MATCH, dpi(44), top = 12))
-        val edit = nameField(startName)
+        // 3.29: the name is typed with the app's own keyboard (tap the box), never Android's
+        var name = startName
+        val edit = text(name, 16f, c.text).apply {
+            isSingleLine = true
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(c.field, 9f, c.line)
+            setPadding(dpi(12), 0, dpi(12), 0)
+            contentDescription = "Keyboard name, tap to change"
+        }
         line.addView(edit, LinearLayout.LayoutParams(0, MATCH, 1f))
         val typeBox = FrameLayout(activity)
         line.addView(typeBox, LinearLayout.LayoutParams(dpi(150), dpi(42)).apply { leftMargin = dpi(10) })
@@ -2294,17 +2385,24 @@ class SettingsScreen(
         val err = text("", 12f, RED).apply { visibility = View.GONE }
         box.addView(err, lp(MATCH, WRAP, top = 6))
         fun ok() {
-            val name = checkName(edit, err, null) ?: return
+            val msg = nameProblem(tidyName(name), null)
+            if (msg != null) { err.text = msg; err.visibility = View.VISIBLE; return }
             dlg?.dismiss()
             checkpoint()
-            val p = from.copyAs(name, darkPick)
+            val p = from.copyAs(tidyName(name), darkPick)
             profs.add(p)
             openEditor(p.id)
         }
-        edit.setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { ok(); true } else false }
+        edit.isClickable = true
+        edit.setOnClickListener {
+            typeBox("Keyboard name", "Name for the new keyboard.", "OK", name, 24, from) { v ->
+                name = tidyName(v)
+                edit.text = name
+                err.visibility = View.GONE
+            }
+        }
         boxButtons(box, { dlg?.dismiss() }, okLabel) { ok() }
-        dlg = popup(box, typing = true, widthDp = 560)
-        edit.requestFocus()
+        dlg = popup(box, typing = false, widthDp = 560)
     }
 
     private fun startChip(p: Profile, on: Boolean, click: () -> Unit): View {
@@ -2327,7 +2425,7 @@ class SettingsScreen(
 
     /** Rename (3.28): with the app's own keyboard. */
     private fun renameBox(p: Profile) {
-        nameKeyboard("Rename keyboard", "New name for “${p.name}”.", "Rename", p.name, p.id) { name ->
+        nameKeyboard("Rename keyboard", "New name for “${p.name}”. Enter saves.", "Rename", p.name, p.id, p) { name ->
             if (name != p.name) { checkpoint(); p.name = name }
         }
     }
@@ -2343,7 +2441,7 @@ class SettingsScreen(
             if (liveLight == p.id) liveLight = ProfileStore.LIGHT_ID
             if (liveDark == p.id) liveDark = ProfileStore.DARK_ID
             selId = liveId(p.dark)
-            snack("Deleted ${p.name}")
+            render()      // 3.29: no message bar
         }
         dlg = popup(box, typing = false, widthDp = 480)
     }
@@ -2353,6 +2451,15 @@ class SettingsScreen(
     // brightness slider, a before / after sample, the hex code, quick colours and the contrast check.
 
     private var inBox = false                  // the colour box is open (its changes are one Undo step)
+
+    /** Type a colour's hex code with the app's own keyboard (3.29): six of 0-9 / A-F. */
+    private fun hexBox(start: String, done: (Int) -> Unit) {
+        typeBox("Hex colour", "Six of 0-9 and A-F, e.g. 2F6FDB", "OK", start, 6,
+            allow = { it in '0'..'9' || it in 'A'..'F' }, upper = true,
+            check = { if (it.length == 6) null else "A colour code is 6 characters" }) { v ->
+            v.toLongOrNull(16)?.let { done((0xFF000000L or it).toInt()) }
+        }
+    }
 
     private fun colourBox(title: String) {
         val p = curPart()
@@ -2397,17 +2504,14 @@ class SettingsScreen(
 
         val hexLine = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         info.addView(hexLine, lp(MATCH, dpi(38), top = 8))
-        val hex = EditText(activity).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTextColor(c.text)
+        val hex = text("", 15f, c.text).apply {
             typeface = Typeface.MONOSPACE
             isSingleLine = true
             gravity = Gravity.CENTER
             background = rounded(c.field, 9f, c.line)
             setPadding(dpi(4), 0, dpi(4), 0)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
-            contentDescription = "Hex colour"
+            isClickable = true
+            contentDescription = "Hex colour, tap to type it"
         }
         hexLine.addView(hex, LinearLayout.LayoutParams(dpi(96), MATCH))
         val rgbText = text("", 12f, c.muted).apply { typeface = Typeface.MONOSPACE; isSingleLine = true }
@@ -2455,15 +2559,13 @@ class SettingsScreen(
 
         square.onPick = { h, s -> hsv[0] = h; hsv[1] = s; pick(android.graphics.Color.HSVToColor(hsv)) }
         bar.onPick = { _, v -> hsv[2] = v; pick(android.graphics.Color.HSVToColor(hsv)) }
-        hex.addTextChangedListener(watcher { str ->
-            if (busy) return@watcher
-            val h = str.trim().removePrefix("#")
-            if (h.length == 6) h.toLongOrNull(16)?.let {
-                val col = (0xFF000000L or it).toInt()
+        // 3.29: the code is typed with the app's own keyboard
+        hex.setOnClickListener {
+            hexBox(String.format("%06X", getCol(p) and 0xFFFFFF)) { col ->
                 android.graphics.Color.colorToHSV(col, hsv)
-                pick(col, fromHex = true)
+                pick(col)
             }
-        })
+        }
         showCol(original, false)
 
         val buttons = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
@@ -2507,7 +2609,7 @@ class SettingsScreen(
                     checkpoint()
                     draft = draft.copy(layout = name)
                     LetterLayout.current = name
-                    snack("Typing in $name on every keyboard")
+                    render()      // 3.29: no message bar
                 }
             }
         }
@@ -2626,7 +2728,6 @@ class SettingsScreen(
         bar.addView(moveBtn("Copy places…", false) {
             copyPlacesBox(p) { src ->
                 change { p.colours.placeSyms(src.colours.sym) }
-                android.widget.Toast.makeText(activity, "Copied symbol places from ${src.name} · colours stay ${p.name}'s", android.widget.Toast.LENGTH_SHORT).show()
             }
         }, LinearLayout.LayoutParams(WRAP, dpi(34)).apply { leftMargin = dpi(8) })
         bar.addView(moveBtn("Reset", false) {

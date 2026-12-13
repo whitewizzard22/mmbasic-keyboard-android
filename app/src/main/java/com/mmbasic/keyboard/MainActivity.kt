@@ -29,6 +29,7 @@ class MainActivity : Activity() {
 
     @Volatile private var wifi: Network? = null
     private var linkState = 0          // 0 connecting, 1 connected, 2 offline
+    private var btMode = false         // 3.29: Bluetooth picked in Settings (not built yet: nothing is sent)
     private var linkReason = ""
     private var settingsOpen = false
     private var linkHost = ""          // the address the link is using now
@@ -71,15 +72,18 @@ class MainActivity : Activity() {
                     is PicoLink.Status.Connected -> { linkState = 1; linkReason = "" }
                     is PicoLink.Status.Offline -> { linkState = 2; linkReason = status.reason }
                 }
-                keyboard.statusDot = linkState
+                keyboard.statusDot = if (btMode) 2 else linkState
             }
         }
         keyboard.onSend = { bytes ->
-            link.send(bytes)
-            keyboard.busy = true
+            // 3.29: Bluetooth can be picked but isn't built yet, so nothing is sent while it is
+            if (!btMode) {
+                link.send(bytes)
+                keyboard.busy = true
+            }
         }
         // Repeats pause while more than a few keys are waiting for the Pico
-        keyboard.canRepeat = { link.unconfirmed() < 4 }
+        keyboard.canRepeat = { btMode || link.unconfirmed() < 4 }
         keyboard.onOpenSettings = { showSettings() }
 
         watchWifi()
@@ -191,7 +195,7 @@ class MainActivity : Activity() {
 
     /** Amber dot while keys are waiting for the Pico's confirmation. */
     private fun pollBusy() {
-        keyboard.busy = link.unconfirmed() > 0
+        keyboard.busy = !btMode && link.unconfirmed() > 0
         main.postDelayed({ pollBusy() }, 150)
     }
 
@@ -208,6 +212,8 @@ class MainActivity : Activity() {
             liveLight = loaded.liveLight,
             liveDark = loaded.liveDark,
             layout = prefs.getString("letterLayout", "QWERTY")?.takeIf { it in LetterLayout.NAMES } ?: "QWERTY",
+            bt = prefs.getBoolean("linkBt", false),
+            pairCode = prefs.getString("pairCode", "") ?: "",
         )
         // Look & Feel is for every keyboard (3.20); the first time it starts from the keyboard in use
         return s.copy(feel = FeelStore.load(prefs, s.live()))
@@ -220,6 +226,10 @@ class MainActivity : Activity() {
         keyboard.theme = if (p.dark) Theme.DARK else Theme.LIGHT
         keyboard.colours = p.colours
         keyboard.applyFeel(s.feel)
+        // 3.29: the status corner shows the link picked in Settings > Connection
+        btMode = s.bt
+        keyboard.linkType = if (s.bt) 1 else 0
+        keyboard.statusDot = if (s.bt) 2 else linkState
     }
 
     private fun showSettings() {
@@ -236,6 +246,8 @@ class MainActivity : Activity() {
                     .putString("host", s.host)
                     .putInt("port", s.port)
                     .putString("letterLayout", s.layout)
+                    .putBoolean("linkBt", s.bt)
+                    .putString("pairCode", s.pairCode)
                     .apply()
                 ProfileStore.save(prefs, s.profiles, s.liveLight, s.liveDark)
                 FeelStore.save(prefs, s.feel)
