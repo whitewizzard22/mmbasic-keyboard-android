@@ -484,8 +484,19 @@ class SettingsScreen(
     // ---------------- Wi-Fi Settings ----------------
 
     private fun wifiPage(area: LinearLayout) {
+        // 3.28: first, how the keyboard reaches the dongle. Bluetooth is shown but not ready yet.
+        val linkRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        area.addView(linkRow, lp(MATCH, dpi(42)))
+        linkRow.addView(label("Link to the dongle"), LinearLayout.LayoutParams(WRAP, WRAP))
+        linkRow.addView(choice(listOf("Wi-Fi", "Bluetooth · coming soon"), 0, 14f) { i ->
+            if (i == 1) {
+                snack("Bluetooth comes in a later version. Wi-Fi stays in use.")
+                render()
+            }
+        }, LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(12) })
+
         val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        area.addView(row, lp(MATCH, 0, 1f))
+        area.addView(row, lp(MATCH, 0, 1f, top = 10))
 
         // live status panel
         val left = card()
@@ -654,11 +665,11 @@ class SettingsScreen(
                 val main = if (id[0] == 'l') LetterLayout.letter(id[1]).uppercaseChar().toString() else id.substring(1)
                 cell.addView(text(main, 26f, pc[1], bold = true).apply {
                     gravity = Gravity.CENTER
-                    if (i != 0) setPadding(0, dpi(8), 0, 0)
+                    if (i != 0) setPadding(0, dpi(10), 0, 0)
                 }, FrameLayout.LayoutParams(MATCH, MATCH))
                 if (i != 0) cell.addView(text(k.symOf(id), 16f, pc[1], bold = true),
                     FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or (if (i == 1) Gravity.START else Gravity.END)).apply {
-                        leftMargin = dpi(7); rightMargin = dpi(7); topMargin = dpi(2)
+                        leftMargin = dpi(10); rightMargin = dpi(10); topMargin = dpi(5)
                     })
                 panel.addView(cell, LinearLayout.LayoutParams(dpi(68), dpi(62)).apply { if (j > 0) leftMargin = dpi(8) })
             }
@@ -697,7 +708,7 @@ class SettingsScreen(
                 if (feel.modeOf(m) != modeAt[i]) setFeel { it.withMode(m, modeAt[i]) }
             }, lp(MATCH, dpi(46), top = if (n > 0) 8 else 0))
         }
-        left.addView(text("Two fingers: hold it with one finger while tapping the key with another (as before). " +
+        left.addView(text("Two fingers: hold it with one finger while tapping the key with another. " +
             "One finger: tap it once for the next key only, twice to lock it on; tap again to unlock.", 11f, c.muted).apply {
             setLineSpacing(0f, 1.15f)
         }, lp(MATCH, WRAP, top = 6))
@@ -737,41 +748,52 @@ class SettingsScreen(
         }, lp(MATCH, WRAP, top = 10))
     }
 
-    /** ^ on letter, number and function keys while Ctrl is on; letter case; a picture of the keyboard with Ctrl on. */
+    /** Three boxes (Letter, Number, Function keys), each with its ^ switch and a sample key; then Show upper case (3.28). */
     private fun ctrlPage(area: LinearLayout) {
         section(area, "Add ^ to the legend while Ctrl is on")
-        val sws = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-        area.addView(sws, lp(MATCH, WRAP, top = 6))
+        val boxes = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        area.addView(boxes, lp(MATCH, 0, 1f, top = 6))
+        val k = profileById(liveId()).colours
+        val letter = if (feel.caretUpper) "A" else "a"
         val items = listOf(
-            Triple("Letter keys", if (feel.caretUpper) "^A … ^Z" else "^a … ^z", feel.caretLetters),
-            Triple("Number keys", "^1 … ^0", feel.caretDigits),
-            Triple("Function keys", "^F1 … ^F12", feel.caretF))
-        items.forEachIndexed { i, (name, eg, on) ->
-            val box = LinearLayout(activity).apply {
+            listOf("Letter keys", if (feel.caretLetters) "^$letter" else letter,
+                if (feel.caretLetters) (if (feel.caretUpper) "^A … ^Z" else "^a … ^z") else "Just the letter", "alpha", "lq"),
+            listOf("Number keys", if (feel.caretDigits) "^1" else "1", if (feel.caretDigits) "^1 … ^0" else "Just the number", "num", "d1"),
+            listOf("Function keys", if (feel.caretF) "^F1" else "F1", if (feel.caretF) "^F1 … ^F12" else "Just F1 … F12", "fkey", "F1"))
+        val ons = listOf(feel.caretLetters, feel.caretDigits, feel.caretF)
+        items.forEachIndexed { i, item ->
+            val (name, sample, line, group, id) = item
+            val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                background = rounded(c.surface, 10f, c.line)
-                setPadding(dpi(10), 0, dpi(6), 0)
+                background = rounded(c.surface, 12f, c.line)
+                setPadding(dpi(12), dpi(4), dpi(10), dpi(10))
             }
-            sws.addView(box, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) leftMargin = dpi(8) })
-            box.addView(switchRow(name, eg, on) { v ->
-                setFeel(redraw = false) {
-                    when (i) { 0 -> it.copy(caretLetters = v); 1 -> it.copy(caretDigits = v); else -> it.copy(caretF = v) }
+            boxes.addView(card, LinearLayout.LayoutParams(0, MATCH, 1f).apply { if (i > 0) leftMargin = dpi(10) })
+            card.addView(switchRow(name, "", ons[i]) { v ->
+                setFeel(redraw = false) { f ->
+                    when (i) { 0 -> f.copy(caretLetters = v); 1 -> f.copy(caretDigits = v); else -> f.copy(caretF = v) }
                 }
                 root.post { render() }
             })
+            // the sample key, in the live keyboard's own Ctrl-layer colours, on its panel colour
+            val pc = k.pair(group, id)
+            val keyBg = k.keyOn("ctrl", group, id, pc[0])
+            val keyFg = k.legendOn("ctrl", group, id, pc[1])
+            val stage = FrameLayout(activity).apply { background = rounded(k["panel"], 10f) }
+            card.addView(stage, lp(MATCH, 0, 1f, top = 4))
+            stage.addView(text(sample, 24f, keyFg, bold = true).apply {
+                gravity = Gravity.CENTER
+                background = rounded(keyBg, 10f)
+                contentDescription = "$name sample: $sample"
+            }, FrameLayout.LayoutParams(dpi(84), dpi(64), Gravity.CENTER))
+            card.addView(text(line, 12f, c.muted).apply { isSingleLine = true }, lp(MATCH, WRAP, top = 6))
         }
-        val caseRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        area.addView(caseRow, lp(MATCH, dpi(40), top = 10))
-        caseRow.addView(label("Letters"), LinearLayout.LayoutParams(dpi(70), WRAP))
-        caseRow.addView(choice(listOf("Always upper case", "Follow Shift / Caps"), if (feel.caretUpper) 0 else 1, 14f) { i ->
-            if ((i == 0) != feel.caretUpper) setFeel { it.copy(caretUpper = i == 0) }
-        }, LinearLayout.LayoutParams(0, MATCH, 1f))
-        // the live keyboard with Ctrl on
-        val pv = makePreview(4f, profileById(liveId()))
-        pv.setPreviewState(shift = false, capsOn = false, ctrl = true)
-        pv.background = rounded(0, 8f)
-        pv.clipToOutline = true
-        area.addView(pv, lp(MATCH, 0, 1f, top = 10))
+        val up = card()
+        area.addView(up, lp(MATCH, WRAP, top = 10))
+        up.addView(switchRow("Show upper case", "On: letters always show as ^A … ^Z. Off: they follow Shift and Caps Lock.", feel.caretUpper) { v ->
+            setFeel(redraw = false) { it.copy(caretUpper = v) }
+            root.post { render() }
+        })
         area.addView(text("Only the legends change, not the codes sent. Ctrl + Del (the cog) still opens Settings.", 11f, c.muted),
             lp(MATCH, WRAP, top = 6))
     }
@@ -785,7 +807,7 @@ class SettingsScreen(
         val words = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         row.addView(words, LinearLayout.LayoutParams(0, WRAP, 1f))
         words.addView(text(name, 15f, c.text))
-        words.addView(text(sub, 12f, c.muted))
+        if (sub.isNotEmpty()) words.addView(text(sub, 12f, c.muted))
         val sw = Switch(activity).apply {
             isChecked = on
             contentDescription = name
@@ -2110,9 +2132,123 @@ class SettingsScreen(
             uniqueName(if (dark) "My Dark" else "My Light"), dark, from, "Create and edit")
     }
 
+    /** Copy (3.28): name it with the app's own keyboard; the copy goes in the same list and is picked. */
     private fun copyBox(p: Profile) {
-        makeBox("Copy ${p.name}", "The copy can go in either list.",
-            uniqueName(if (p.builtIn) "My ${p.typeName()}" else p.name), p.dark, p, "Copy and edit")
+        val start = uniqueName((if (p.builtIn) "My ${p.typeName()}" else "${p.name} copy").take(24))
+        nameKeyboard("Copy keyboard", "Name for the copy of “${p.name}”.", "Make copy", start, null) { name ->
+            checkpoint()
+            val np = p.copyAs(name, p.dark)
+            profs.add(np)
+            selId = np.id
+            snack("Made $name")
+        }
+    }
+
+    /**
+     * Copy / Rename (3.28): a full-screen box with the name at the top and the live keyboard below, instead of
+     * Android's keyboard. Typing goes into the name only, never to the dongle. Enter = OK, Esc = Cancel,
+     * Backspace / Del delete, ← → Home End move the cursor.
+     */
+    private fun nameKeyboard(heading: String, hint: String, okLabel: String, start: String, selfId: String?, done: (String) -> Unit) {
+        val d = Dialog(activity, android.R.style.Theme_Material_NoActionBar_Fullscreen)
+        val sb = StringBuilder(start.take(24))
+        var cur = sb.length
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(c.bg)
+        }
+        val top = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpi(24), dpi(12), dpi(24), dpi(8))
+        }
+        box.addView(top, LinearLayout.LayoutParams(MATCH, WRAP))
+        val head = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(head, lp(MATCH, dpi(40)))
+        head.addView(text(heading, 18f, c.text, bold = true), LinearLayout.LayoutParams(0, WRAP, 1f))
+        val fieldRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(c.field, 10f, c.accent, 2)
+            setPadding(dpi(12), 0, dpi(12), 0)
+        }
+        top.addView(fieldRow, lp(MATCH, dpi(44), top = 6))
+        val before = text("", 18f, c.text).apply { isSingleLine = true }
+        val caret = View(activity).apply { setBackgroundColor(c.accent) }
+        val after = text("", 18f, c.text).apply { isSingleLine = true }
+        val count = text("", 12f, c.muted)
+        fieldRow.addView(before, LinearLayout.LayoutParams(WRAP, WRAP))
+        fieldRow.addView(caret, LinearLayout.LayoutParams(dpi(2), dpi(24)).apply { leftMargin = dpi(1); rightMargin = dpi(1) })
+        fieldRow.addView(after, LinearLayout.LayoutParams(WRAP, WRAP))
+        fieldRow.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+        fieldRow.addView(count)
+        val err = text("", 12f, RED).apply { visibility = View.GONE }
+        top.addView(err, lp(MATCH, WRAP, top = 4))
+        top.addView(text("$hint Enter saves, Esc cancels; Backspace, Del and the cursor keys edit. Typing goes nowhere else.", 12f, c.muted).apply {
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, lp(MATCH, WRAP, top = 4))
+        fun show() {
+            before.text = sb.substring(0, cur)
+            after.text = sb.substring(cur)
+            count.text = "${sb.length} / 24"
+        }
+        show()
+        // a blinking cursor
+        val blink = object : Runnable {
+            override fun run() {
+                caret.visibility = if (caret.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
+                caret.postDelayed(this, 530)
+            }
+        }
+        caret.postDelayed(blink, 530)
+        fun ok() {
+            val name = sb.toString().trim().replace(Regex("\\s+"), " ")
+            val msg = when {
+                name.isEmpty() -> "Type a name for it"
+                profs.any { it.id != selfId && it.name.equals(name, ignoreCase = true) } -> "There's already a keyboard called $name"
+                else -> null
+            }
+            if (msg != null) { err.text = msg; err.visibility = View.VISIBLE; return }
+            done(name)
+            d.dismiss()               // redraws Settings with the change
+        }
+        head.addView(button("Cancel", filled = false) { d.dismiss() }, LinearLayout.LayoutParams(WRAP, dpi(38)))
+        head.addView(button(okLabel, filled = true) { ok() }, LinearLayout.LayoutParams(WRAP, dpi(38)).apply { leftMargin = dpi(10) })
+
+        // the live keyboard, smaller, typing into the name
+        val lp0 = profileById(liveId())
+        val kv = KeyboardView(activity).apply {
+            theme = if (lp0.dark) Theme.DARK else Theme.LIGHT
+            colours = lp0.colours
+            applyFeel(feel)
+            showStatus = false
+            onOpenSettings = null
+            onSend = { bytes ->
+                for (b in bytes) {
+                    val code = b.toInt() and 0xFF
+                    when {
+                        code == 13 -> ok()
+                        code == 27 -> d.dismiss()
+                        code == 8 -> if (cur > 0) { sb.deleteCharAt(cur - 1); cur-- }
+                        code == 127 -> if (cur < sb.length) sb.deleteCharAt(cur)
+                        code == 130 -> if (cur > 0) cur--
+                        code == 131 -> if (cur < sb.length) cur++
+                        code == 134 -> cur = 0
+                        code == 135 -> cur = sb.length
+                        code in 32..126 -> if (sb.length < 24) { sb.insert(cur, code.toChar()); cur++ }
+                    }
+                }
+                err.visibility = View.GONE
+                caret.visibility = View.VISIBLE
+                show()
+            }
+        }
+        box.addView(kv, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        d.setContentView(box)
+        d.setOnShowListener { hideBarsFn?.invoke(d) }
+        d.setOnDismissListener { caret.removeCallbacks(blink); render() }
+        coverScreen(d)
+        d.show()
     }
 
     /** Name, Light | Dark and Start from (any keyboard); then straight into the editor. */
@@ -2189,23 +2325,11 @@ class SettingsScreen(
         return chip
     }
 
+    /** Rename (3.28): with the app's own keyboard. */
     private fun renameBox(p: Profile) {
-        var dlg: Dialog? = null
-        val box = popupBox("Rename ${p.name}", null)
-        val edit = nameField(p.name)
-        box.addView(edit, lp(MATCH, dpi(44), top = 12))
-        val err = text("", 12f, RED).apply { visibility = View.GONE }
-        box.addView(err, lp(MATCH, WRAP, top = 6))
-        fun ok() {
-            val name = checkName(edit, err, p.id) ?: return
-            dlg?.dismiss()
+        nameKeyboard("Rename keyboard", "New name for “${p.name}”.", "Rename", p.name, p.id) { name ->
             if (name != p.name) { checkpoint(); p.name = name }
-            render()
         }
-        edit.setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { ok(); true } else false }
-        boxButtons(box, { dlg?.dismiss() }, "Rename") { ok() }
-        dlg = popup(box, typing = true, widthDp = 460)
-        edit.requestFocus()
     }
 
     private fun deleteBox(p: Profile) {

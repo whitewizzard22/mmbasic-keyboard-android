@@ -583,7 +583,9 @@ class KeyboardView(context: Context) : View(context) {
             // a key buzz now, then every 500 ms. These pulses come even with Vibrate off (so it's clear when
             // Settings is about to open); with Vibrate off there is just no buzz at the first touch.
             startPulse(onFraction = 1f, period = 500L, force = true, skipFirst = !haptics)
-            postDelayed(gearHold, GEAR_HOLD_MS)
+            // With Vibrate off there is no buzz at the touch, so wait one pulse longer: the same two short buzzes
+            // and one long, just half a second later (3.28)
+            postDelayed(gearHold, if (haptics) GEAR_HOLD_MS else GEAR_HOLD_MS + 500L)
             return
         }
         when (val k = key.kind) {
@@ -1082,7 +1084,7 @@ class KeyboardView(context: Context) : View(context) {
         return Look(frame, label, size, false, bg, fg, if (dim) 0.35f else 1f, radii, shadow, dot, enabled, shiftIcon, iconFilled, bkspIcon,
             gearIcon = gearIcon, outline = outline, ticked = ticked,
             corner = corner, cornerColor = fg, cornerRight = legendMode == 2, cornerSize = 13f,
-            labelDy = if (corner.isNotEmpty()) 4f else 0f,
+            labelDy = if (corner.isNotEmpty()) 5f else 0f,
             lights = lights, lightOn = lightOn, lightOff = lightOff)
     }
 
@@ -1175,8 +1177,11 @@ class KeyboardView(context: Context) : View(context) {
             text.textSize = k.cornerSize
             text.color = alpha(k.cornerColor, k.opacity)
             text.textAlign = if (k.cornerRight) Paint.Align.RIGHT else Paint.Align.LEFT
-            val x = if (k.cornerRight) k.frame.right - 5f else k.frame.left + 5f
-            c.drawText(k.corner, x, k.frame.top + 3f + k.cornerSize * 0.8f, text)
+            // a little in from the key's corner (3.28: 8 in from the side, 6 down; move mode keeps its 5 and 3)
+            val inX = if (k.cornerSize > 10f) 8f else 5f
+            val inY = if (k.cornerSize > 10f) 6f else 3f
+            val x = if (k.cornerRight) k.frame.right - inX else k.frame.left + inX
+            c.drawText(k.corner, x, k.frame.top + inY + k.cornerSize * 0.8f, text)
             text.textAlign = Paint.Align.CENTER
         }
         if (k.shiftIcon) drawShiftArrow(c, k)
@@ -1360,9 +1365,12 @@ class KeyboardView(context: Context) : View(context) {
     private val stRect = RectF()
     private val stPath = Path()
 
+    /** False hides the status corner (e.g. the keyboard used to type a name in Settings). */
+    var showStatus = true
+
     private fun drawStatus(c: Canvas) {
         val u = borderU                                   // the border's width in design units
-        if (u < 8f) return
+        if (u < 8f || !showStatus) return
         val border = colours["outside"]
         // 0 = connected, 1 = connecting (or keys waiting), 2 = no dongle
         val link = when (statusDot) { 1 -> if (busy) 1 else 0; 2 -> 2; else -> 1 }
@@ -1398,7 +1406,9 @@ class KeyboardView(context: Context) : View(context) {
         val wordW = if (word.isNotEmpty()) stPaint.measureText(word) else 0f
 
         // Lay out right to left from the panel's right edge
-        var x = panelRight
+        // With the backing patch, its right edge is the panel's right edge and the contents sit a little inside (3.28)
+        val pad = if (needPatch) u * 0.22f else 0f
+        var x = panelRight - pad
         val nubR = x
         val bodyR = x - nubW
         val bodyL = bodyR - bw
@@ -1414,7 +1424,7 @@ class KeyboardView(context: Context) : View(context) {
         if (needPatch) {
             stPaint.style = Paint.Style.FILL
             stPaint.color = alpha(bg, 0.92f)
-            stRect.set(leftEdge - u * 0.25f, cy - u * 0.38f, panelRight + u * 0.2f, cy + u * 0.38f)
+            stRect.set(leftEdge - pad, cy - u * 0.38f, panelRight, cy + u * 0.38f)
             c.drawRoundRect(stRect, u * 0.25f, u * 0.25f, stPaint)
         }
 
