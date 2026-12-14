@@ -345,9 +345,21 @@ class SettingsScreen(
             setPadding(dpi(8), dpi(10), dpi(6), dpi(10))
         }
         scroll.addView(list, FrameLayout.LayoutParams(MATCH, WRAP))
-        list.addView(text("Settings", 18f, c.text, bold = true).apply {
+        // 3.31: the app's version after the title, smaller and muted
+        val ver = try { activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "" } catch (t: Throwable) { "" }
+        val title = android.text.SpannableString(if (ver.isEmpty()) "Settings" else "Settings  v$ver")
+        if (ver.isNotEmpty()) {
+            val from = "Settings".length
+            title.setSpan(android.text.style.RelativeSizeSpan(0.62f), from, title.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            title.setSpan(android.text.style.ForegroundColorSpan(c.muted), from, title.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            title.setSpan(android.text.style.StyleSpan(Typeface.NORMAL), from, title.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        list.addView(text("", 18f, c.text, bold = true).apply {
+            text = title
+            isSingleLine = true
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dpi(8), 0, 0, 0)
+            contentDescription = if (ver.isEmpty()) "Settings" else "Settings, version $ver"
         }, lp(MATCH, dpi(34)))
         for (n in navItems) {
             if (n.head) {

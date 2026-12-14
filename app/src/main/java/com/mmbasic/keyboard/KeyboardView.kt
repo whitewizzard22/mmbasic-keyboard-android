@@ -315,7 +315,8 @@ class KeyboardView(context: Context) : View(context) {
     var canRepeat: (() -> Boolean)? = null
     var statusDot = 0   // 0 = connecting, 1 = connected, 2 = offline
         set(v) { field = v; invalidate() }
-    var busy = false    // keys waiting for the Pico's confirmation
+    var busy = false    // keys waiting for the Pico's confirmation (3.31: redraws when it changes)
+        set(v) { if (field != v) { field = v; invalidate() } }
     /** How the dongle is reached: 0 Wi-Fi, 1 Bluetooth (3.27; Bluetooth to come). Sets the symbol in the status corner. */
     var linkType = 0
         set(v) { field = v; invalidate() }

@@ -80,7 +80,6 @@ class MainActivity : Activity() {
             // 3.29: Bluetooth can be picked but isn't built yet, so nothing is sent while it is
             if (!btMode) {
                 link.send(bytes)
-                keyboard.busy = true
             }
         }
         // Repeats pause while more than a few keys are waiting for the Pico
@@ -200,9 +199,20 @@ class MainActivity : Activity() {
     }
 
     /** Amber dot while keys are waiting for the Pico's confirmation. */
+    /**
+     * 3.31: amber only when the Pico has confirmed nothing for about 1/3 s while keys are waiting, so
+     * normal typing (and holding a key to repeat) stays green. Checked every 100 ms.
+     */
+    private var lastUnconfirmed = 0
+    private var waitingSince = 0L
     private fun pollBusy() {
-        keyboard.busy = !btMode && link.unconfirmed() > 0
-        main.postDelayed({ pollBusy() }, 150)
+        val n = if (btMode) 0 else link.unconfirmed()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (n == 0) waitingSince = 0L
+        else if (waitingSince == 0L || n < lastUnconfirmed) waitingSince = now   // new wait, or the Pico confirmed some
+        lastUnconfirmed = n
+        keyboard.busy = waitingSince != 0L && now - waitingSince >= 330
+        main.postDelayed({ pollBusy() }, 100)
     }
 
     // ---------------- Settings ----------------
