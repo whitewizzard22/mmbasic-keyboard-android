@@ -114,6 +114,18 @@ class SettingsScreen(
         if (android.os.Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false)
     }
 
+    /**
+     * Android switched between light and dark while Settings is open (3.30): follow it here too. The lists
+     * show the new mode's keyboard in use, and the pick moves to it, except in the colour editor, which
+     * keeps the keyboard being edited. Open boxes (Try it, typing, colours) take the new mode when closed.
+     */
+    fun systemDarkChanged(dark: Boolean) {
+        if (dark == draft.dark) return
+        draft = draft.copy(dark = dark)
+        if (page != 2) selId = liveId(dark)
+        render()
+    }
+
     fun show(hideBars: (Dialog) -> Unit) {
         hideBarsFn = hideBars
         dialog.setContentView(root)
@@ -537,14 +549,14 @@ class SettingsScreen(
         row.addView(right, LinearLayout.LayoutParams(0, MATCH, 0.8f).apply { leftMargin = dpi(16) })
         section(right, "Dongle address")
         right.addView(tapField("Dongle IP", appliedHost) {
-            typeBox("Dongle IP", "Digits and dots, e.g. 192.168.4.1", "OK", appliedHost, 15,
+            typeBox("Dongle IP", "Digits and dots, e.g. 192.168.4.1", "Done", appliedHost, 15,
                 allow = { it.isDigit() || it == '.' }, check = { ipProblem(it) }) { v ->
                 draft = draft.copy(host = v)
                 applyAddress()
             }
         }, lp(MATCH, WRAP, top = 10))
         right.addView(tapField("Port", appliedPort.toString()) {
-            typeBox("Port", "A number from 1 to 65535 (usually 5000)", "OK", appliedPort.toString(), 5,
+            typeBox("Port", "A number from 1 to 65535 (usually 5000)", "Done", appliedPort.toString(), 5,
                 allow = { it.isDigit() },
                 check = { if ((it.toIntOrNull() ?: 0) in 1..65535) null else "The port is a number from 1 to 65535" }) { v ->
                 draft = draft.copy(port = v.toInt())
@@ -620,7 +632,7 @@ class SettingsScreen(
         }, LinearLayout.LayoutParams(WRAP, MATCH))
         right.addView(found, lp(MATCH, dpi(48), top = 8))
         right.addView(tapField("Pair code", draft.pairCode) {
-            typeBox("Pair code", "The 6-digit code set on the dongle", "OK", draft.pairCode, 6,
+            typeBox("Pair code", "The 6-digit code set on the dongle", "Done", draft.pairCode, 6,
                 allow = { it.isDigit() },
                 check = { if (it.isEmpty() || it.length == 6) null else "The pair code is 6 digits" }) { v ->
                 draft = draft.copy(pairCode = v)
@@ -1709,7 +1721,7 @@ class SettingsScreen(
                     isClickable = true
                     contentDescription = names[ch] + " value, tap to type it"
                     setOnClickListener {
-                        typeBox(names[ch], "A number from 0 to 255", "OK", channel(getCol(curPart()), ch).toString(), 3,
+                        typeBox(names[ch], "A number from 0 to 255", "Done", channel(getCol(curPart()), ch).toString(), 3,
                             allow = { it.isDigit() },
                             check = { if ((it.toIntOrNull() ?: -1) in 0..255) null else "Type a number from 0 to 255" }) { v ->
                             setCol(withChannel(getCol(curPart()), ch, v.toInt()))
@@ -2176,7 +2188,7 @@ class SettingsScreen(
     /** Copy (3.28): name it with the app's own keyboard; the copy goes in the same list and is picked. */
     private fun copyBox(p: Profile) {
         val start = uniqueName((if (p.builtIn) "My ${p.typeName()}" else "${p.name} copy").take(24))
-        nameKeyboard("Copy keyboard", "Name for the copy of “${p.name}”. Enter saves.", "Make copy", start, null, p) { name ->
+        nameKeyboard("Copy keyboard", "Name for the copy of “${p.name}”. Enter saves.", "Done", start, null, p) { name ->
             checkpoint()
             val np = p.copyAs(name, p.dark)
             profs.add(np)
@@ -2285,8 +2297,10 @@ class SettingsScreen(
             showStatus = false
             onOpenSettings = null
             onSend = { bytes ->
+                var edited = false        // 3.30: Enter's warning stays until the value is changed
                 for (b in bytes) {
                     val code = b.toInt() and 0xFF
+                    if (code != 13 && code != 27) edited = true
                     when {
                         code == 13 -> ok()
                         code == 27 -> d.dismiss()
@@ -2302,7 +2316,7 @@ class SettingsScreen(
                         }
                     }
                 }
-                showHint()
+                if (edited) showHint()
                 caret.visibility = View.VISIBLE
                 show()
             }
@@ -2393,7 +2407,7 @@ class SettingsScreen(
         }
         edit.isClickable = true
         edit.setOnClickListener {
-            typeBox("Keyboard name", "Name for the new keyboard.", "OK", name, 24, from) { v ->
+            typeBox("Keyboard name", "Name for the new keyboard. Enter saves.", "Done", name, 24, from) { v ->
                 name = tidyName(v)
                 edit.text = name
                 err.visibility = View.GONE
@@ -2423,7 +2437,7 @@ class SettingsScreen(
 
     /** Rename (3.28): with the app's own keyboard. */
     private fun renameBox(p: Profile) {
-        nameKeyboard("Rename keyboard", "New name for “${p.name}”. Enter saves.", "Rename", p.name, p.id, p) { name ->
+        nameKeyboard("Rename keyboard", "New name for “${p.name}”. Enter saves.", "Done", p.name, p.id, p) { name ->
             if (name != p.name) { checkpoint(); p.name = name }
         }
     }
@@ -2452,7 +2466,7 @@ class SettingsScreen(
 
     /** Type a colour's hex code with the app's own keyboard (3.29): six of 0-9 / A-F. */
     private fun hexBox(start: String, done: (Int) -> Unit) {
-        typeBox("Hex colour", "Six of 0-9 and A-F, e.g. 2F6FDB", "OK", start, 6,
+        typeBox("Hex colour", "Six of 0-9 and A-F, e.g. 2F6FDB", "Done", start, 6,
             allow = { it in '0'..'9' || it in 'A'..'F' }, upper = true,
             check = { if (it.length == 6) null else "A colour code is 6 characters" }) { v ->
             v.toLongOrNull(16)?.let { done((0xFF000000L or it).toInt()) }

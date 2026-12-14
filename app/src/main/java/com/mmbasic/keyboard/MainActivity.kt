@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private var btMode = false         // 3.29: Bluetooth picked in Settings (not built yet: nothing is sent)
     private var linkReason = ""
     private var settingsOpen = false
+    private var settingsScreen: SettingsScreen? = null     // 3.30: so Settings can follow Android's light/dark
     private var linkHost = ""          // the address the link is using now
     private var linkPort = 0
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
@@ -133,7 +134,12 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyToKeyboard(loadSettings())
+        settingsScreen?.systemDarkChanged(systemDark())     // 3.30: Settings follows too, if it is open
     }
+
+    /** Android's own dark-mode setting, as it is now. */
+    private fun systemDark() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     override fun onPause() {
         keyboard.stopHaptics()          // never leave a buzz running in the background
@@ -207,7 +213,7 @@ class MainActivity : Activity() {
             host = prefs.getString("host", "192.168.4.1") ?: "192.168.4.1",
             port = prefs.getInt("port", 5000),
             // Light or dark follows Android's own dark-mode setting
-            dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
+            dark = systemDark(),
             profiles = loaded.profiles,
             liveLight = loaded.liveLight,
             liveDark = loaded.liveDark,
@@ -222,7 +228,8 @@ class MainActivity : Activity() {
     /** The keyboard takes the live Light or Dark profile, whichever Android's dark mode asks for. */
     private fun applyToKeyboard(s: Settings) {
         LetterLayout.current = s.layout                 // QWERTY, QWERTZ or AZERTY, for every keyboard
-        val p = s.live()
+        // 3.30: light or dark always comes from Android as it is now, never from an older copy of the settings
+        val p = s.copy(dark = systemDark()).live()
         keyboard.theme = if (p.dark) Theme.DARK else Theme.LIGHT
         keyboard.colours = p.colours
         keyboard.applyFeel(s.feel)
@@ -237,7 +244,7 @@ class MainActivity : Activity() {
         settingsOpen = true
         // The long buzz has had its moment; make sure nothing keeps vibrating behind the settings
         main.postDelayed({ keyboard.stopHaptics() }, 400)
-        SettingsScreen(
+        settingsScreen = SettingsScreen(
             this, loadSettings(),
             status = { LinkStatus(linkState, linkReason, link.unconfirmed(), keyboard.lastSent) },
             // Called after every change (Settings saves as it goes) and once more when it closes
@@ -257,8 +264,9 @@ class MainActivity : Activity() {
                     link.update(s.host, s.port)
                 }
             },
-            onClosed = { settingsOpen = false; keyboard.clearLatches(); goFullScreen() },
-        ).show { d -> hideBars(d.window) }
+            onClosed = { settingsOpen = false; settingsScreen = null; keyboard.clearLatches(); goFullScreen() },
+        )
+        settingsScreen?.show { d -> hideBars(d.window) }
     }
 
     /** Hide the system bars on a dialog's window too. */
